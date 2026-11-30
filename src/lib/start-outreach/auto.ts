@@ -37,8 +37,27 @@ async function workspaceNames(apiKey: string): Promise<Map<string, string>> {
 }
 
 /** Every inbox in the workspace on one of `domains`, with what a move needs. */
-async function inboxesOn(apiKey: string, workspaceId: string, domains: Set<string>) {
-  const out: { id: string; email: string; domain: string; provider: string; firstName?: string; lastName?: string }[] = [];
+/** An inbox as the source workspace lists it. */
+export interface SourceInbox {
+  id: string;
+  email: string;
+  domain: string;
+  provider: string;
+  firstName?: string;
+  lastName?: string;
+}
+
+/**
+ * Every inbox in a workspace on the given domains.
+ *
+ * The list is read a page at a time, so it must not be read while a run is
+ * moving inboxes OUT of that workspace: the list shortens underneath the
+ * paging and whole stretches are skipped. Anything that queues several runs
+ * from one workspace reads it once, before the first run, and hands the
+ * result to each (`sourceInboxes` below).
+ */
+export async function inboxesOn(apiKey: string, workspaceId: string, domains: Set<string>): Promise<SourceInbox[]> {
+  const out: SourceInbox[] = [];
   for (let page = 0; page < MAX_PAGES; page++) {
     await acquireSlot();
     const data = await plusvibeGet<unknown>({
@@ -94,6 +113,12 @@ export async function startAutomatedOutreach(
      * from the whole domain, as the page reads it.
      */
     onlyEmails?: string[];
+    /**
+     * The source workspace's inboxes, read earlier. Given when several runs
+     * are queued from one workspace, so none of them reads the list while an
+     * earlier one is already emptying it.
+     */
+    sourceInboxes?: SourceInbox[];
   }
 ): Promise<AutoOutreachResult> {
   const wanted = new Set(input.domains.map(lower).filter(Boolean));
@@ -105,7 +130,9 @@ export async function startAutomatedOutreach(
     if (!names.has(id)) throw new AutoOutreachProblem(`Workspace ${id} isn't in this Plusvibe account.`);
   }
 
-  const found = await inboxesOn(apiKey, input.sourceWorkspaceId, wanted);
+  const found = input.sourceInboxes
+    ? input.sourceInboxes.filter((i) => wanted.has(i.domain))
+    : await inboxesOn(apiKey, input.sourceWorkspaceId, wanted);
   const missing = [...wanted].filter((d) => !found.some((i) => i.domain === d));
   if (!found.length) throw new AutoOutreachProblem(`No inboxes on ${[...wanted].join(", ")} in ${names.get(input.sourceWorkspaceId)}.`);
 
