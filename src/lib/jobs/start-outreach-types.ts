@@ -18,7 +18,7 @@ import type { Category } from "@/lib/start-outreach/categories";
  */
 export type StartOutreachStatus = "queued" | "running" | "done" | "aborted" | "interrupted" | "error";
 
-export type StepKey = "move" | "verify" | "settings" | "signatures" | "tags" | "sheet";
+export type StepKey = "move" | "verify" | "settings" | "signatures" | "tags" | "sheet" | "matching";
 
 export type StepState = "pending" | "running" | "done" | "partial" | "error" | "skipped";
 
@@ -29,6 +29,7 @@ export const STEP_LABELS: Record<StepKey, string> = {
   signatures: "Set the signatures",
   tags: "Add the tags",
   sheet: "Update the sheet",
+  matching: "Start ESP Matching for the client",
 };
 
 export interface StepRecord {

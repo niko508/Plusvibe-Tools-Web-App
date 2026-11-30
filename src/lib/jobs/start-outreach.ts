@@ -217,7 +217,31 @@ function startNext(fp: string) {
   void runJob(next.id);
 }
 
-const STEP_ORDER: StepKey[] = ["move", "verify", "settings", "signatures", "tags", "sheet"];
+const STEP_ORDER: StepKey[] = ["move", "verify", "settings", "signatures", "tags", "sheet", "matching"];
+
+// The ESP Matching & Campaign Limits app: it is what hands out the google-pool
+// and microsoft-pool tags and sets the campaign limits, once a day. Inboxes
+// that land after that day's run would sit without a pool tag until the next
+// morning, so a run for the client is asked for as soon as they arrive.
+const ESP_MATCHING_URL = (
+  process.env.ESP_MATCHING_URL ?? "https://plusvibe-esp-matching-campaign-limits-change-production.up.railway.app"
+).replace(/\/+$/, "");
+
+/** Asks ESP Matching to run for one client; it queues behind a run already going. */
+async function requestMatchingRun(workspaceId: string): Promise<string> {
+  const res = await fetch(`${ESP_MATCHING_URL}/api/run`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ workspaceIds: [workspaceId], queue: true }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as { queued?: boolean; error?: string };
+  if (res.status === 409) throw new Error("ESP Matching is busy with another run; run this client there by hand.");
+  if (!res.ok) throw new Error(body.error ? `ESP Matching said: ${body.error}` : `ESP Matching answered ${res.status}.`);
+  return body.queued
+    ? "Queued behind the ESP Matching run already going — pool tags and limits follow when it is this client's turn."
+    : "ESP Matching run started — pool tags and limits follow in a few minutes.";
+}
 
 export async function createJob(apiKey: string, payload: StartOutreachStartPayload): Promise<string> {
   await loadOnce();
@@ -678,6 +702,25 @@ async function runJob(id: string) {
       }
     }
 
+    // ---- 7. ask ESP Matching to run for the client ----
+    const matching = step("matching");
+    if (!ESP_MATCHING_URL || arrived.length === 0) {
+      matching.state = "skipped";
+      matching.note = arrived.length === 0 ? "Nothing arrived, so there is nothing to match." : "No ESP Matching address set.";
+    } else {
+      matching.state = "running";
+      matching.total = 1;
+      await touch();
+      try {
+        const note = await requestMatchingRun(payload.destWorkspaceId);
+        matching.done = 1;
+        finish(matching, note);
+      } catch (err) {
+        fail(matching, msg(err));
+        finish(matching);
+      }
+    }
+
     const broken = rec.steps.some((s) => s.state === "error");
     rec.status = broken && arrived.length === 0 ? "error" : "done";
   } catch (err) {
@@ -710,6 +753,7 @@ function stepName(key: StepKey): string {
       signatures: "Signatures",
       tags: "Tags",
       sheet: "Sheet",
+      matching: "ESP Matching",
     } as Record<StepKey, string>
   )[key];
 }
