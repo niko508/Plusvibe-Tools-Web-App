@@ -17,11 +17,9 @@ import {
   EMPTY_CLIENT,
   MIX_MIN_LEADS,
   MIX_WINDOW_DAYS,
-  deltaInWords,
   effectiveShare,
   measuredShare,
   mixTotal,
-  needInWords,
   needOf,
   parseSharePercent,
   parseTarget,
@@ -34,6 +32,7 @@ import { useGeneralSettings } from "@/lib/general-settings/use-general-settings"
 import { ConnectPrompt } from "@/components/connect-prompt";
 import { EmptyState, Spinner } from "@/components/ui";
 import { AlertIcon, CheckIcon, GaugeIcon, RefreshIcon } from "@/components/icons";
+import { Delta, Need } from "@/components/volume-need";
 
 // Volume Targets: the emails a day each client is meant to carry, and what its
 // leads are made of. Sending Capacity sets these against the inboxes a client
@@ -374,17 +373,5 @@ export function VolumeTargetsTool() {
         </div>
       )}
     </div>
-  );
-}
-
-/** Capacity against the target: short in red, over in the ordinary colour. */
-export function Delta({ delta }: { delta: number }) {
-  return <span className={delta < 0 ? "font-medium text-danger" : ""}>{deltaInWords(delta)}</span>;
-}
-
-/** Inboxes to add in the warning colour, spare ones muted. */
-export function Need({ need }: { need: number }) {
-  return (
-    <span className={need > 0 ? "font-medium text-warning" : "text-muted-foreground"}>{needInWords(need)}</span>
   );
 }

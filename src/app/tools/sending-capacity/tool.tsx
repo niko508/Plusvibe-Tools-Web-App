@@ -5,6 +5,7 @@ import {
   ApiClientError,
   abortCapacityJob,
   deleteCapacityJob,
+  fetchVolumeTargets,
   listCapacityJobs,
   startCapacityRefresh,
 } from "@/lib/api-client";
@@ -18,6 +19,15 @@ import {
   toCsv,
   type WorkspaceCapacity,
 } from "@/lib/capacity/capacity";
+import {
+  EMPTY_CLIENT,
+  needOf,
+  shareInWords,
+  type ClientNeed,
+  type VolumeTargets,
+} from "@/lib/volume-targets/targets";
+import { Delta, Need } from "@/components/volume-need";
+import Link from "next/link";
 import { copyToClipboard } from "@/lib/clipboard";
 import { formatNumber } from "@/lib/format";
 import { useApiKey } from "@/lib/use-api-key";
@@ -58,6 +68,7 @@ export function CapacityTool() {
   // Re-renders when General Settings arrive: the per-inbox figures and the left-out workspaces.
   useGeneralSettings();
   const [jobs, setJobs] = useState<CapacityJob[]>([]);
+  const [targets, setTargets] = useState<VolumeTargets>({});
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +78,8 @@ export function CapacityTool() {
   const refresh = useCallback(async () => {
     try {
       setJobs((await listCapacityJobs()).jobs);
+      // The targets are a second question; the count shows without them.
+      setTargets((await fetchVolumeTargets().catch(() => ({ targets: {} as VolumeTargets }))).targets);
     } catch {
       // a failed poll is not worth a banner
     } finally {
@@ -96,6 +109,26 @@ export function CapacityTool() {
 
   const rows = useMemo(() => job?.rows ?? [], [job]);
   const totals = job?.totals;
+
+  // Each counted workspace against its volume target, where it has one.
+  const against = useMemo(
+    () =>
+      rows
+        .map((r) => ({ row: r, need: needOf(targets[r.workspaceId] ?? EMPTY_CLIENT, r.counts) }))
+        .filter((x): x is { row: WorkspaceCapacity; need: ClientNeed } => x.need !== null)
+        // Furthest short of its target first: that is where inboxes are wanted.
+        .sort((a, b) => a.need.delta - b.need.delta || a.row.workspaceName.localeCompare(b.row.workspaceName)),
+    [rows, targets]
+  );
+  const againstTotals = useMemo(() => {
+    const sum = (f: (n: ClientNeed) => number) => against.reduce((n, x) => n + f(x.need), 0);
+    return {
+      target: sum((n) => n.target),
+      capacity: sum((n) => n.capacity),
+      google: sum((n) => Math.max(0, n.google?.need ?? 0)),
+      azure: sum((n) => Math.max(0, n.azure?.need ?? 0)),
+    };
+  }, [against]);
 
   async function handleRefresh() {
     if (lock.current || running) return;
@@ -256,6 +289,117 @@ export function CapacityTool() {
               )}
             </div>
           )}
+
+          {/* Against the volume targets */}
+          <div className="pv-card space-y-3 p-4 sm:p-5" data-targets>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">Against the volume targets</h2>
+              <Link href="/tools/volume-targets" className="pv-btn-ghost text-xs">
+                Set targets
+              </Link>
+            </div>
+            {against.length === 0 ? (
+              <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
+                No workspace counted here has a volume target yet.{" "}
+                <Link href="/tools/volume-targets" className="text-accent hover:underline">
+                  Set them in Volume Targets
+                </Link>{" "}
+                to see what each client is short of.
+              </p>
+            ) : (
+              <>
+                <div className="overflow-x-auto rounded-xl border border-border">
+                  <table className="w-full min-w-[840px] text-sm">
+                    <thead className="text-xs text-muted-foreground">
+                      <tr>
+                        <th className="bg-muted/50 px-3 py-2 text-left font-medium">Plusvibe Workspace</th>
+                        <th className="bg-muted/50 px-3 py-2 text-right font-medium">Daily target</th>
+                        <th className="bg-muted/50 px-3 py-2 text-right font-medium">Capacity</th>
+                        <th className="bg-muted/50 px-3 py-2 text-right font-medium">Against target</th>
+                        <th className="bg-muted/50 px-3 py-2 text-left font-medium">Lead mix</th>
+                        <th className="bg-muted/50 px-3 py-2 text-right font-medium">Google inboxes</th>
+                        <th className="bg-muted/50 px-3 py-2 text-right font-medium">Azure inboxes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {against.map(({ row, need }) => (
+                        <tr key={row.workspaceId} className="hover:bg-muted/40" data-target-row={row.workspaceId}>
+                          <td className="px-3 py-2">
+                            <div className="truncate font-medium" title={row.workspaceName}>
+                              {row.workspaceName}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">{formatNumber(need.target)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{formatNumber(need.capacity)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            <Delta delta={need.delta} />
+                          </td>
+                          <td className="px-3 py-2 text-xs text-muted-foreground">
+                            {need.share === null ? (
+                              targets[row.workspaceId]?.measured ? "No leads contacted to measure" : "Not measured yet"
+                            ) : (
+                              <>
+                                {shareInWords(need.share)}
+                                {need.source === "typed" ? " · typed" : need.source === "thin" ? " · few leads" : ""}
+                              </>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {need.google ? (
+                              <>
+                                <Need need={need.google.need} />
+                                <div className="text-[11px] text-muted-foreground">
+                                  has {formatNumber(need.google.inboxes)} · ideal {formatNumber(need.google.ideal)}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {need.azure ? (
+                              <>
+                                <Need need={need.azure.need} />
+                                <div className="text-[11px] text-muted-foreground">
+                                  has {formatNumber(need.azure.inboxes)} · ideal {formatNumber(need.azure.ideal)}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="border-t-2 border-border bg-muted/30 text-sm font-medium">
+                      <tr data-targets-total>
+                        <td className="px-3 py-2">
+                          {formatNumber(against.length)} with a target
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber(againstTotals.target)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber(againstTotals.capacity)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          <Delta delta={againstTotals.capacity - againstTotals.target} />
+                        </td>
+                        <td className="px-3 py-2" />
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {againstTotals.google > 0 ? `+${formatNumber(againstTotals.google)}` : "—"}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {againstTotals.azure > 0 ? `+${formatNumber(againstTotals.azure)}` : "—"}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Google and Azure inboxes: how many to add (+) or that are spare, to carry the target at that lead mix
+                  — Microsoft and every other mail server are sent from Azure. New Azure inboxes are counted as Azure
+                  25s. The bottom row adds up only the inboxes to add.
+                </p>
+              </>
+            )}
+          </div>
 
           {/* Per workspace */}
           <div className="pv-card space-y-3 p-4 sm:p-5">
