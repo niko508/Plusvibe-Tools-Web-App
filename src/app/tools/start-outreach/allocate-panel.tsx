@@ -27,13 +27,15 @@ import { formatNumber } from "@/lib/format";
 import { useGeneralSettings } from "@/lib/general-settings/use-general-settings";
 import { Spinner } from "@/components/ui";
 import { AlertIcon, CheckIcon, RefreshIcon } from "@/components/icons";
+import { AllocateProgress, loadSplit, saveSplit, type Split } from "./allocate-progress";
 
 // Share every ready inbox between the clients that are short, in one go.
 //
 // What each client is short of comes from Volume Targets and the last Sending
 // Capacity count; this panel only does the sharing out and queues one
 // ordinary Start Outreach run per client. Nothing moves until the second
-// press of the button.
+// press of the button. Once queued, the runs go on the server whether or not
+// the page stays open, and the last split's progress shows here until hidden.
 
 const errMessage = (err: unknown) =>
   err instanceof ApiClientError || err instanceof Error ? err.message : "Something went wrong.";
@@ -65,7 +67,9 @@ export function AllocatePanel({
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
-  const [results, setResults] = useState<AllocateOutcome[] | null>(null);
+  /** The last split queued from this browser, watched until it is hidden. */
+  const [split, setSplit] = useState<Split | null>(null);
+  useEffect(() => setSplit(loadSplit()), []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -142,7 +146,18 @@ export function AllocatePanel({
         emails: c.domains.flatMap((d) => emailsOf.get(d) ?? []),
       }));
       const res = await startAllocatedOutreach({ sourceWorkspaceId: source.id, moves });
-      setResults(res.results);
+      const next: Split = {
+        at: Date.now(),
+        runs: res.results.map((r: AllocateOutcome) => ({
+          destWorkspaceId: r.destWorkspaceId,
+          name: nameOf(r.destWorkspaceId),
+          inboxes: r.inboxes ?? givenBy.get(r.destWorkspaceId)?.inboxes ?? 0,
+          jobId: r.jobId,
+          error: r.error,
+        })),
+      };
+      setSplit(next);
+      saveSplit(next);
       // Whatever was queued is spoken for, even if another client's run was refused.
       const queued = new Set(res.results.filter((r) => r.jobId).map((r) => r.destWorkspaceId));
       onQueued(moves.filter((m) => queued.has(m.destWorkspaceId)).flatMap((m) => m.emails));
@@ -171,13 +186,22 @@ export function AllocatePanel({
           disabled={!source || readyInboxes === 0}
           onClick={() => {
             setOpen((o) => !o);
-            setResults(null);
           }}
           data-allocate-open
         >
           {open ? "Close" : `Work out a split of ${formatNumber(readyInboxes)} inboxes`}
         </button>
       </div>
+
+      {split && (
+        <AllocateProgress
+          split={split}
+          onDismiss={() => {
+            setSplit(null);
+            saveSplit(null);
+          }}
+        />
+      )}
 
       {open && (
         <>
@@ -333,19 +357,6 @@ export function AllocatePanel({
                 )}
               </div>
 
-              {results && (
-                <div className="space-y-1 text-xs" data-allocate-results>
-                  {results.map((r) => (
-                    <p key={r.destWorkspaceId} className={r.error ? "text-danger" : "text-success"}>
-                      {nameOf(r.destWorkspaceId)}:{" "}
-                      {r.error
-                        ? `not started — ${r.error}`
-                        : `queued, ${formatNumber(r.inboxes ?? 0)} inboxes${r.signaturesFrom === null ? " (no signature details saved, so signatures are skipped)" : ""}`}
-                    </p>
-                  ))}
-                  <p className="text-muted-foreground">The runs are listed on this page and go one after another.</p>
-                </div>
-              )}
             </>
           )}
         </>

@@ -58,6 +58,7 @@ import {
 type OutreachView = "batch" | "settings" | "scheduled";
 import { OutreachSetup } from "./setup";
 import { AllocatePanel } from "./allocate-panel";
+import { LastSplitCard } from "./allocate-progress";
 import { OutreachSettingsPanel } from "./settings-panel";
 import { ScheduledPanel } from "./scheduled-panel";
 
@@ -575,6 +576,9 @@ export function StartOutreachTool() {
           <span>{error}</span>
         </div>
       )}
+
+      {/* Coming back to a closed tab: the split that was left running. */}
+      {rows.length === 0 && <LastSplitCard />}
 
       {rows.length === 0 && !busy && (
         <EmptyState icon={<PlayIcon />} title="Nothing fetched yet">
