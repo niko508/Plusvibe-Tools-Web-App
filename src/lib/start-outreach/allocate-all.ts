@@ -39,6 +39,8 @@ export interface ReadyDomain {
   category: Category;
   /** Inboxes that would move. */
   ready: number;
+  /** Every mailbox on the domain, ready or not. */
+  total: number;
   /** Days warmed; null when nothing dates it. */
   days: number | null;
 }
@@ -96,6 +98,24 @@ export interface Rates {
   google: number;
   azure50: number;
   azure25: number;
+}
+
+/**
+ * Only the domains whose every mailbox is ready are shared out.
+ *
+ * A domain with some inboxes still warming would send its ready ones to one
+ * client now and the rest, in a later batch, quite possibly to another — and
+ * a domain split between two clients is what "all-or-nothing" is there to
+ * prevent. Those wait until the whole domain can go together.
+ */
+export function wholeDomains(domains: ReadyDomain[]): { whole: ReadyDomain[]; partial: ReadyDomain[] } {
+  const whole: ReadyDomain[] = [];
+  const partial: ReadyDomain[] = [];
+  for (const d of domains) {
+    if (d.ready <= 0) continue;
+    (d.ready >= d.total ? whole : partial).push(d);
+  }
+  return { whole, partial };
 }
 
 const emptyShare = (short: number): SideShare => ({ short, share: 0, domains: [], inboxes: 0, emails: 0 });
