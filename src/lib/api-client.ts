@@ -781,6 +781,34 @@ export function measureLeadMix(workspaceId: string, signal?: AbortSignal) {
   return request<{ client: ClientTarget }>("/api/volume-targets/mix", { method: "POST", body: { workspaceId }, signal });
 }
 
+// --- Start Outreach: one batch shared between the clients that are short -----
+
+export interface AllocateMove {
+  destWorkspaceId: string;
+  domains: string[];
+  /** The ready inboxes on those domains — only these move. */
+  emails: string[];
+}
+
+export interface AllocateOutcome {
+  destWorkspaceId: string;
+  jobId?: string;
+  inboxes?: number;
+  signaturesFrom?: "destination" | "source" | null;
+  error?: string;
+}
+
+export function startAllocatedOutreach(
+  payload: { sourceWorkspaceId: string; moves: AllocateMove[] },
+  signal?: AbortSignal
+) {
+  return request<{ results: AllocateOutcome[] }>("/api/jobs/start-outreach/allocate", {
+    method: "POST",
+    body: payload,
+    signal,
+  });
+}
+
 // --- Start Outreach: saved settings and the week 2 switch ---------------------
 
 export function fetchOutreachSettings(signal?: AbortSignal) {
