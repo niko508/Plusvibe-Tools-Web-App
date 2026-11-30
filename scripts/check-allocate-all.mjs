@@ -16,13 +16,13 @@ const eq = (label, got, want) => {
   }
 };
 
-const { allocate, describeSide, sideOf } = await importTs("@/lib/start-outreach/allocate-all");
+const { allocate, describeSide, sideOf, wholeDomains } = await importTs("@/lib/start-outreach/allocate-all");
 
 const RATES = { google: 15, azure50: 3, azure25: 5 };
 /** n Azure 25 domains of 25 inboxes (125 emails a day each), oldest first. */
-const azure = (n, prefix = "az") => Array.from({ length: n }, (_, i) => ({ domain: `${prefix}${String(i).padStart(2, "0")}.com`, category: "azure25", ready: 25, days: 30 - i * 0.01 }));
+const azure = (n, prefix = "az") => Array.from({ length: n }, (_, i) => ({ domain: `${prefix}${String(i).padStart(2, "0")}.com`, category: "azure25", ready: 25, total: 25, days: 30 - i * 0.01 }));
 /** n Google domains of 3 inboxes (45 emails a day each). */
-const google = (n) => Array.from({ length: n }, (_, i) => ({ domain: `g${String(i).padStart(3, "0")}.com`, category: "google", ready: 3, days: 20 }));
+const google = (n) => Array.from({ length: n }, (_, i) => ({ domain: `g${String(i).padStart(3, "0")}.com`, category: "google", ready: 3, total: 3, days: 20 }));
 const client = (name, googleShort, azureShort) => ({ workspaceId: name.toLowerCase(), name, google: googleShort, azure: azureShort });
 const given = (a) => Object.fromEntries(a.clients.map((c) => [c.name, [c.google.inboxes, c.azure.inboxes]]));
 
@@ -57,7 +57,7 @@ console.log("--- to the nearest domain");
 eq("owed 70 a day: a 125 domain is nearer than none", given(allocate(azure(2), [client("A", 0, 70)], RATES)), { A: [0, 25] });
 eq("owed 50 a day: none is nearer", allocate(azure(2), [client("A", 0, 50)], RATES).clients, []);
 // An Azure 50 carries 3 a day an inbox: 50 of them are 150 a day, not 250.
-a = allocate([{ domain: "big.com", category: "azure50", ready: 50, days: 40 }], [client("A", 0, 150)], RATES);
+a = allocate([{ domain: "big.com", category: "azure50", ready: 50, total: 50, days: 40 }], [client("A", 0, 150)], RATES);
 eq("an Azure 50 is worth what it carries", [a.clients[0].azure.emails, a.clients[0].azure.inboxes], [150, 50]);
 
 // --- leaving a client out ----------------------------------------------------------
@@ -65,6 +65,16 @@ console.log("--- leaving a client out");
 const three = [client("Unicorn", 0, 1000), client("Kovah", 0, 500), client("Media", 0, 500)];
 a = allocate(azure(8), three.filter((c) => c.name !== "Unicorn"), RATES);
 eq("the rest are re-shared without it", given(a), { Kovah: [0, 100], Media: [0, 100] });
+
+// --- only whole domains ---------------------------------------------------------------
+console.log("--- only whole domains");
+const w = wholeDomains([
+  { domain: "all.com", category: "azure25", ready: 25, total: 25, days: 30 },
+  { domain: "some.com", category: "azure25", ready: 20, total: 25, days: 30 },
+  { domain: "none.com", category: "azure25", ready: 0, total: 25, days: 30 },
+]);
+eq("a domain with every mailbox ready is shared out", w.whole.map((d) => d.domain), ["all.com"]);
+eq("…one with some still warming waits", w.partial.map((d) => d.domain), ["some.com"]);
 
 // --- the same numbers, the same split ----------------------------------------------
 console.log("--- repeatable");

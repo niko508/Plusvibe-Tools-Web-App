@@ -19,6 +19,7 @@ import {
   SIDES,
   allocate,
   describeSide,
+  wholeDomains,
   type ReadyDomain,
   type ShortClient,
 } from "@/lib/start-outreach/allocate-all";
@@ -90,11 +91,15 @@ export function AllocatePanel({
     setConfirming(false);
   }, [groups, skipped]);
 
-  const ready: ReadyDomain[] = useMemo(
+  // Only domains whose every mailbox is ready: a domain never ends up split
+  // between two clients because part of it was still warming.
+  const { whole: ready, partial } = useMemo(
     () =>
-      groups
-        .filter((g) => g.ready > 0 && categories.has(g.domain))
-        .map((g) => ({ domain: g.domain, category: categories.get(g.domain)!, ready: g.ready, days: g.days })),
+      wholeDomains(
+        groups
+          .filter((g) => g.ready > 0 && categories.has(g.domain))
+          .map((g): ReadyDomain => ({ domain: g.domain, category: categories.get(g.domain)!, ready: g.ready, total: g.total, days: g.days }))
+      ),
     [groups, categories]
   );
   const emailsOf = useMemo(() => new Map(groups.map((g) => [g.domain, g.readyEmails])), [groups]);
@@ -216,6 +221,15 @@ export function AllocatePanel({
                   working out another, or the same shortfall is filled twice.
                 </span>
               </p>
+
+              {partial.length > 0 && (
+                <p className="text-xs text-muted-foreground" data-allocate-partial>
+                  {formatNumber(partial.length)} domain{partial.length === 1 ? " is" : "s are"} left out because not
+                  every inbox on {partial.length === 1 ? "it" : "them"} is ready yet (
+                  {formatNumber(partial.reduce((n, d) => n + d.ready, 0))} ready inboxes). A domain only moves whole, so
+                  it never ends up split between two clients.
+                </p>
+              )}
 
               <div className="space-y-1 text-xs text-muted-foreground" data-allocate-sides>
                 {SIDES.map((s) => (
