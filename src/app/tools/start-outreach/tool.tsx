@@ -57,6 +57,8 @@ import {
 /** The tool's three pages. */
 type OutreachView = "batch" | "settings" | "scheduled";
 import { OutreachSetup } from "./setup";
+import { AllocatePanel } from "./allocate-panel";
+import { LastSplitCard } from "./allocate-progress";
 import { OutreachSettingsPanel } from "./settings-panel";
 import { ScheduledPanel } from "./scheduled-panel";
 
@@ -575,6 +577,9 @@ export function StartOutreachTool() {
         </div>
       )}
 
+      {/* Coming back to a closed tab: the split that was left running. */}
+      {rows.length === 0 && <LastSplitCard />}
+
       {rows.length === 0 && !busy && (
         <EmptyState icon={<PlayIcon />} title="Nothing fetched yet">
           Pick the warming workspace and press <strong>Fetch inboxes</strong>.
@@ -638,6 +643,15 @@ export function StartOutreachTool() {
               </span>
             </p>
           )}
+
+          {/* The whole batch at once, shared by what each client is short of */}
+          <AllocatePanel
+            source={sourceWorkspace}
+            groups={fillable}
+            categories={categories}
+            workspaces={workspaces}
+            onQueued={onRunQueued}
+          />
 
           {/* Selection */}
           <div

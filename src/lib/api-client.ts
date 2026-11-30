@@ -11,6 +11,7 @@ import type { StartOutreachJob, StartOutreachStartPayload } from "@/lib/jobs/sta
 import type { ScheduledSwitch } from "@/lib/jobs/outreach-schedule-types";
 import type { CapacityJob } from "@/lib/jobs/capacity-types";
 import type { OutreachSettings } from "@/lib/start-outreach/week-settings";
+import type { ClientTarget, VolumeTargets } from "@/lib/volume-targets/targets";
 import type { CatalogTag } from "@/lib/inbox-tags/plan";
 import type { FollowUpTemplate } from "@/lib/follow-ups/templates";
 import type {
@@ -760,6 +761,52 @@ export function abortCapacityJob(jobId: string, signal?: AbortSignal) {
 
 export function deleteCapacityJob(jobId: string, signal?: AbortSignal) {
   return request<{ ok: boolean }>("/api/jobs/capacity/delete", { method: "POST", body: { jobId }, signal });
+}
+
+// --- Volume Targets ------------------------------------------------------------
+
+export function fetchVolumeTargets(signal?: AbortSignal) {
+  return request<{ targets: VolumeTargets }>("/api/volume-targets", { signal });
+}
+
+export function saveVolumeTargets(
+  clients: Record<string, { target: number | null; googleShare: number | null }>,
+  signal?: AbortSignal
+) {
+  return request<{ targets: VolumeTargets }>("/api/volume-targets", { method: "PUT", body: { clients }, signal });
+}
+
+/** Measures one workspace's lead mix from its sending history, and keeps it. */
+export function measureLeadMix(workspaceId: string, signal?: AbortSignal) {
+  return request<{ client: ClientTarget }>("/api/volume-targets/mix", { method: "POST", body: { workspaceId }, signal });
+}
+
+// --- Start Outreach: one batch shared between the clients that are short -----
+
+export interface AllocateMove {
+  destWorkspaceId: string;
+  domains: string[];
+  /** The ready inboxes on those domains — only these move. */
+  emails: string[];
+}
+
+export interface AllocateOutcome {
+  destWorkspaceId: string;
+  jobId?: string;
+  inboxes?: number;
+  signaturesFrom?: "destination" | "source" | null;
+  error?: string;
+}
+
+export function startAllocatedOutreach(
+  payload: { sourceWorkspaceId: string; moves: AllocateMove[] },
+  signal?: AbortSignal
+) {
+  return request<{ results: AllocateOutcome[] }>("/api/jobs/start-outreach/allocate", {
+    method: "POST",
+    body: payload,
+    signal,
+  });
 }
 
 // --- Start Outreach: saved settings and the week 2 switch ---------------------

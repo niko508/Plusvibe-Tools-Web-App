@@ -37,8 +37,27 @@ async function workspaceNames(apiKey: string): Promise<Map<string, string>> {
 }
 
 /** Every inbox in the workspace on one of `domains`, with what a move needs. */
-async function inboxesOn(apiKey: string, workspaceId: string, domains: Set<string>) {
-  const out: { id: string; email: string; domain: string; provider: string; firstName?: string; lastName?: string }[] = [];
+/** An inbox as the source workspace lists it. */
+export interface SourceInbox {
+  id: string;
+  email: string;
+  domain: string;
+  provider: string;
+  firstName?: string;
+  lastName?: string;
+}
+
+/**
+ * Every inbox in a workspace on the given domains.
+ *
+ * The list is read a page at a time, so it must not be read while a run is
+ * moving inboxes OUT of that workspace: the list shortens underneath the
+ * paging and whole stretches are skipped. Anything that queues several runs
+ * from one workspace reads it once, before the first run, and hands the
+ * result to each (`sourceInboxes` below).
+ */
+export async function inboxesOn(apiKey: string, workspaceId: string, domains: Set<string>): Promise<SourceInbox[]> {
+  const out: SourceInbox[] = [];
   for (let page = 0; page < MAX_PAGES; page++) {
     await acquireSlot();
     const data = await plusvibeGet<unknown>({
@@ -83,7 +102,24 @@ export interface AutoOutreachResult {
 
 export async function startAutomatedOutreach(
   apiKey: string,
-  input: { sourceWorkspaceId: string; destWorkspaceId: string; domains: string[]; label?: string }
+  input: {
+    sourceWorkspaceId: string;
+    destWorkspaceId: string;
+    domains: string[];
+    label?: string;
+    /**
+     * When given, only these addresses move — the page's "ready" inboxes —
+     * rather than every mailbox on the domains. The category is still read
+     * from the whole domain, as the page reads it.
+     */
+    onlyEmails?: string[];
+    /**
+     * The source workspace's inboxes, read earlier. Given when several runs
+     * are queued from one workspace, so none of them reads the list while an
+     * earlier one is already emptying it.
+     */
+    sourceInboxes?: SourceInbox[];
+  }
 ): Promise<AutoOutreachResult> {
   const wanted = new Set(input.domains.map(lower).filter(Boolean));
   if (!input.sourceWorkspaceId || !input.destWorkspaceId) throw new AutoOutreachProblem("sourceWorkspaceId and destWorkspaceId are required.");
@@ -94,7 +130,9 @@ export async function startAutomatedOutreach(
     if (!names.has(id)) throw new AutoOutreachProblem(`Workspace ${id} isn't in this Plusvibe account.`);
   }
 
-  const found = await inboxesOn(apiKey, input.sourceWorkspaceId, wanted);
+  const found = input.sourceInboxes
+    ? input.sourceInboxes.filter((i) => wanted.has(i.domain))
+    : await inboxesOn(apiKey, input.sourceWorkspaceId, wanted);
   const missing = [...wanted].filter((d) => !found.some((i) => i.domain === d));
   if (!found.length) throw new AutoOutreachProblem(`No inboxes on ${[...wanted].join(", ")} in ${names.get(input.sourceWorkspaceId)}.`);
 
@@ -107,7 +145,10 @@ export async function startAutomatedOutreach(
     for (const i of list) counts.set(i.provider, (counts.get(i.provider) ?? 0) + 1);
     categoryFor.set(d, categoryOf([...counts.entries()], list.length));
   }
-  const inboxes: MovingInbox[] = found.map((i) => ({ ...i, category: categoryFor.get(i.domain) ?? null }));
+  const only = input.onlyEmails ? new Set(input.onlyEmails.map(lower).filter(Boolean)) : null;
+  const moving = only ? found.filter((i) => only.has(lower(i.email))) : found;
+  if (!moving.length) throw new AutoOutreachProblem(`None of the inboxes asked for are still in ${names.get(input.sourceWorkspaceId)}.`);
+  const inboxes: MovingInbox[] = moving.map((i) => ({ ...i, category: categoryFor.get(i.domain) ?? null }));
   const uncategorised = [...categoryFor].filter(([, c]) => !c).map(([d]) => d);
   if (uncategorised.length) {
     throw new AutoOutreachProblem(`Can't tell whether ${uncategorised.join(", ")} is Google or Microsoft, so there are no settings to apply.`);
@@ -152,6 +193,6 @@ export async function startAutomatedOutreach(
 
   const categories: Partial<Record<Category, number>> = {};
   for (const i of inboxes) if (i.category) categories[i.category] = (categories[i.category] ?? 0) + 1;
-  return { jobId, inboxes: inboxes.length, domains: [...byDomain.keys()], missing, categories, signaturesFrom };
+  return { jobId, inboxes: inboxes.length, domains: [...new Set(inboxes.map((i) => i.domain))], missing, categories, signaturesFrom };
 }
 

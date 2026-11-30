@@ -5,6 +5,7 @@ import {
   ApiClientError,
   abortCapacityJob,
   deleteCapacityJob,
+  fetchVolumeTargets,
   listCapacityJobs,
   startCapacityRefresh,
 } from "@/lib/api-client";
@@ -18,13 +19,22 @@ import {
   toCsv,
   type WorkspaceCapacity,
 } from "@/lib/capacity/capacity";
+import {
+  EMPTY_CLIENT,
+  needOf,
+  shareInWords,
+  type ClientNeed,
+  type VolumeTargets,
+} from "@/lib/volume-targets/targets";
+import { Delta, Need } from "@/components/volume-need";
+import { VolumeTargetsTool } from "@/app/tools/volume-targets/tool";
 import { copyToClipboard } from "@/lib/clipboard";
 import { formatNumber } from "@/lib/format";
 import { useApiKey } from "@/lib/use-api-key";
 import { useGeneralSettings } from "@/lib/general-settings/use-general-settings";
 import { ConnectPrompt } from "@/components/connect-prompt";
 import { StatCard } from "@/components/stat-card";
-import { EmptyState, Spinner } from "@/components/ui";
+import { EmptyState, Spinner, TabBar } from "@/components/ui";
 import { AlertIcon, CopyIcon, CheckIcon, DownloadIcon, GaugeIcon, RefreshIcon } from "@/components/icons";
 
 // Sending Capacity: how much this account could send in a day, per workspace
@@ -58,6 +68,15 @@ export function CapacityTool() {
   // Re-renders when General Settings arrive: the per-inbox figures and the left-out workspaces.
   useGeneralSettings();
   const [jobs, setJobs] = useState<CapacityJob[]>([]);
+  const [targets, setTargets] = useState<VolumeTargets>({});
+  // Two pages. Everything there is to READ is on the first: each workspace's
+  // inboxes, its capacity, and how that stands against its volume target, in
+  // one table. The second is only where the targets are typed in.
+  const [view, setView] = useState<"capacity" | "set">("capacity");
+  // Links from elsewhere (and the old Volume Targets address) open the second.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("view") === "targets") setView("set");
+  }, []);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +86,8 @@ export function CapacityTool() {
   const refresh = useCallback(async () => {
     try {
       setJobs((await listCapacityJobs()).jobs);
+      // The targets are a second question; the count shows without them.
+      setTargets((await fetchVolumeTargets().catch(() => ({ targets: {} as VolumeTargets }))).targets);
     } catch {
       // a failed poll is not worth a banner
     } finally {
@@ -96,6 +117,24 @@ export function CapacityTool() {
 
   const rows = useMemo(() => job?.rows ?? [], [job]);
   const totals = job?.totals;
+
+  // Each counted workspace against its volume target, where it has one.
+  const needs = useMemo(
+    () => new Map(rows.map((r) => [r.workspaceId, needOf(targets[r.workspaceId] ?? EMPTY_CLIENT, r.counts)])),
+    [rows, targets]
+  );
+  const againstTotals = useMemo(() => {
+    const set = [...needs.values()].filter((n): n is ClientNeed => n !== null);
+    const sum = (f: (n: ClientNeed) => number) => set.reduce((n, x) => n + f(x), 0);
+    return {
+      clients: set.length,
+      short: set.filter((n) => n.delta < 0).length,
+      target: sum((n) => n.target),
+      capacity: sum((n) => n.capacity),
+      google: sum((n) => Math.max(0, n.google?.need ?? 0)),
+      azure: sum((n) => Math.max(0, n.azure?.need ?? 0)),
+    };
+  }, [needs]);
 
   async function handleRefresh() {
     if (lock.current || running) return;
@@ -140,8 +179,26 @@ export function CapacityTool() {
 
   const pct = job && job.progress.total > 0 ? Math.round((job.progress.done / job.progress.total) * 100) : 0;
 
+  const tabs = (
+    <TabBar
+      label="Sending Capacity pages"
+      active={view}
+      onChange={setView}
+      tabs={[
+        { key: "capacity", label: "Capacity" },
+        { key: "set", label: "Set targets" },
+      ]}
+    />
+  );
+
   return (
-    <div className="space-y-5">
+    <>
+      <div className="mb-5">{tabs}</div>
+      {/* Kept mounted while hidden, so figures typed but not yet saved survive a look at the other tab. */}
+      <div className={view === "set" ? "" : "hidden"} data-set-targets>
+        <VolumeTargetsTool embedded onTargets={setTargets} />
+      </div>
+      <div className={view === "capacity" ? "space-y-5" : "hidden"} data-capacity>
       {/* The Refresh button, and what the numbers rest on */}
       <div className="pv-card space-y-3 p-4 sm:p-5">
         <div className="flex flex-wrap items-center gap-3">
@@ -258,99 +315,157 @@ export function CapacityTool() {
           )}
 
           {/* Per workspace */}
-          <div className="pv-card space-y-3 p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold">By workspace</h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className="pv-btn-ghost text-xs disabled:opacity-50"
-                  disabled={rows.length === 0}
-                  onClick={async () => {
-                    if (await copyToClipboard(toCsv(rows))) setCopied(true);
-                  }}
-                  data-copy
-                >
-                  {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
-                  {copied ? "Copied!" : "Copy"}
-                </button>
-                <button
-                  type="button"
-                  className="pv-btn-ghost text-xs disabled:opacity-50"
-                  disabled={rows.length === 0}
-                  onClick={handleDownload}
-                  data-csv
-                >
-                  <DownloadIcon size={14} />
-                  CSV
-                </button>
+          {(
+            <div className="pv-card space-y-3 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">By workspace</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="pv-btn-ghost text-xs disabled:opacity-50"
+                    disabled={rows.length === 0}
+                    onClick={async () => {
+                      if (await copyToClipboard(toCsv(rows))) setCopied(true);
+                    }}
+                    data-copy
+                  >
+                    {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                    {copied ? "Copied!" : "Copy"}
+                  </button>
+                  <button
+                    type="button"
+                    className="pv-btn-ghost text-xs disabled:opacity-50"
+                    disabled={rows.length === 0}
+                    onClick={handleDownload}
+                    data-csv
+                  >
+                    <DownloadIcon size={14} />
+                    CSV
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {rows.length === 0 ? (
-              <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
-                {running ? "Counting…" : "No workspaces were counted."}
-              </p>
-            ) : (
-              // The overflow comes off at lg so the headings can stick — see HEAD_CELL.
-              <div className="overflow-x-auto rounded-xl border border-border lg:overflow-x-visible">
-                <table className="w-full min-w-[840px] text-sm">
-                  <thead className="text-xs text-muted-foreground">
-                    <tr>
-                      <th className={`${HEAD_CELL} rounded-tl-xl text-left`}>Plusvibe Workspace</th>
-                      {CAPACITY_ORDER.map((c) => (
-                        <th key={c} className={`${HEAD_CELL} text-right`}>
-                          {COLUMN_LABELS[c]}
-                        </th>
-                      ))}
-                      <th className={`${HEAD_CELL} text-right`}>Google Sending Capacity</th>
-                      <th className={`${HEAD_CELL} text-right`}>Microsoft Sending Capacity</th>
-                      <th className={`${HEAD_CELL} rounded-tr-xl text-right`}>Total Sending Capacity</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {rows.map((r) => (
-                      <Row key={r.workspaceId} row={r} />
-                    ))}
-                  </tbody>
-                  {totals && (
-                    <tfoot className="border-t-2 border-border bg-muted/30 text-sm font-medium">
-                      <tr data-totals-row>
-                        <td className="px-3 py-2">All workspaces</td>
+              {rows.length === 0 ? (
+                <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
+                  {running ? "Counting…" : "No workspaces were counted."}
+                </p>
+              ) : (
+                // The overflow comes off at lg so the headings can stick — see HEAD_CELL.
+                <div className="overflow-x-auto rounded-xl border border-border lg:overflow-x-visible">
+                  <table className="w-full min-w-[1120px] text-sm">
+                    <thead className="text-xs text-muted-foreground">
+                      <tr>
+                        <th className={`${HEAD_CELL} rounded-tl-xl text-left`}>Plusvibe Workspace</th>
                         {CAPACITY_ORDER.map((c) => (
-                          <td key={c} className="px-3 py-2 text-right tabular-nums">
-                            {formatNumber(totals.counts[c])}
-                          </td>
+                          <th key={c} className={`${HEAD_CELL} text-right`}>
+                            {COLUMN_LABELS[c]}
+                          </th>
                         ))}
-                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber(totals.google)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber(totals.microsoft)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber(totals.total)}</td>
+                        <th className={`${HEAD_CELL} text-right`}>Google Sending Capacity</th>
+                        <th className={`${HEAD_CELL} text-right`}>Microsoft Sending Capacity</th>
+                        <th className={`${HEAD_CELL} text-right`}>Total Sending Capacity</th>
+                        <th className={`${HEAD_CELL} border-l border-border text-right`}>Daily target</th>
+                        <th className={`${HEAD_CELL} text-right`}>Against target</th>
+                        <th className={`${HEAD_CELL} text-right`}>Lead mix</th>
+                        <th className={`${HEAD_CELL} text-right`}>Google inboxes needed</th>
+                        <th className={`${HEAD_CELL} rounded-tr-xl text-right`}>Azure inboxes needed</th>
                       </tr>
-                    </tfoot>
-                  )}
-                </table>
-              </div>
-            )}
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {rows.map((r) => (
+                        <Row
+                          key={r.workspaceId}
+                          row={r}
+                          need={needs.get(r.workspaceId) ?? null}
+                          measured={Boolean(targets[r.workspaceId]?.measured)}
+                        />
+                      ))}
+                    </tbody>
+                    {totals && (
+                      <tfoot className="border-t-2 border-border bg-muted/30 text-sm font-medium">
+                        <tr data-totals-row>
+                          <td className="px-3 py-2">All workspaces</td>
+                          {CAPACITY_ORDER.map((c) => (
+                            <td key={c} className="px-3 py-2 text-right tabular-nums">
+                              {formatNumber(totals.counts[c])}
+                            </td>
+                          ))}
+                          <td className="px-3 py-2 text-right tabular-nums">{formatNumber(totals.google)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{formatNumber(totals.microsoft)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{formatNumber(totals.total)}</td>
+                          {againstTotals.clients === 0 ? (
+                            <td className="border-l border-border px-3 py-2 text-right text-xs font-normal text-muted-foreground" colSpan={5}>
+                              No targets set yet
+                            </td>
+                          ) : (
+                            <>
+                              <td className="border-l border-border px-3 py-2 text-right tabular-nums">
+                                {formatNumber(againstTotals.target)}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums" data-targets-total>
+                                <Delta delta={againstTotals.capacity - againstTotals.target} />
+                              </td>
+                              <td className="px-3 py-2" />
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {againstTotals.google > 0 ? `+${formatNumber(againstTotals.google)}` : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {againstTotals.azure > 0 ? `+${formatNumber(againstTotals.azure)}` : "—"}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              )}
 
-            {!running && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className="pv-btn-ghost text-xs"
-                  onClick={() => act(() => deleteCapacityJob(job.id))}
-                >
-                  Clear this count
-                </button>
-              </div>
-            )}
-          </div>
+              {rows.length > 0 && (
+                <p className="text-xs text-muted-foreground" data-targets-note>
+                  {againstTotals.clients === 0 ? (
+                    <>
+                      No workspace has a volume target yet.{" "}
+                      <button type="button" className="text-accent hover:underline" onClick={() => setView("set")}>
+                        Set targets
+                      </button>{" "}
+                      to see what each client is short of.
+                    </>
+                  ) : (
+                    <>
+                      Against target compares a client&apos;s total capacity with its daily target
+                      {againstTotals.short > 0 ? ` — ${formatNumber(againstTotals.short)} short` : ""}. Inboxes needed:
+                      how many to add (+) or that are spare, to carry the target at that lead mix — Microsoft and every
+                      other mail server are sent from Azure, and new Azure inboxes are counted as Azure 25s. The bottom
+                      row compares only clients with a target, and adds up only the inboxes to add.
+                    </>
+                  )}
+                </p>
+              )}
+
+              {!running && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="pv-btn-ghost text-xs"
+                    onClick={() => act(() => deleteCapacityJob(job.id))}
+                  >
+                    Clear this count
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 
-function Row({ row }: { row: WorkspaceCapacity }) {
+const DASH = <span className="text-muted-foreground">—</span>;
+
+function Row({ row, need, measured }: { row: WorkspaceCapacity; need: ClientNeed | null; measured: boolean }) {
   return (
     <tr className="hover:bg-muted/40" data-workspace={row.workspaceId}>
       <td className="px-3 py-2">
@@ -371,6 +486,39 @@ function Row({ row }: { row: WorkspaceCapacity }) {
       <td className="px-3 py-2 text-right tabular-nums">{formatNumber(row.google)}</td>
       <td className="px-3 py-2 text-right tabular-nums">{formatNumber(row.microsoft)}</td>
       <td className="px-3 py-2 text-right font-medium tabular-nums">{formatNumber(row.total)}</td>
+      <td className="border-l border-border px-3 py-2 text-right tabular-nums" data-target-cell>
+        {need ? formatNumber(need.target) : DASH}
+      </td>
+      <td className="px-3 py-2 text-right tabular-nums">{need ? <Delta delta={need.delta} /> : DASH}</td>
+      <td className="whitespace-nowrap px-3 py-2 text-right text-xs text-muted-foreground">
+        {!need ? (
+          DASH
+        ) : need.share === null ? (
+          measured ? "No leads" : "Not measured"
+        ) : (
+          <span title={`${shareInWords(need.share)}${need.source === "typed" ? " · typed" : need.source === "thin" ? " · few leads" : ""}`}>
+            {Math.round(need.share * 100)}% Google
+          </span>
+        )}
+      </td>
+      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+        {need?.google ? (
+          <span title={`has ${formatNumber(need.google.inboxes)} · ideal ${formatNumber(need.google.ideal)}`}>
+            <Need need={need.google.need} />
+          </span>
+        ) : (
+          DASH
+        )}
+      </td>
+      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+        {need?.azure ? (
+          <span title={`has ${formatNumber(need.azure.inboxes)} · ideal ${formatNumber(need.azure.ideal)}`}>
+            <Need need={need.azure.need} />
+          </span>
+        ) : (
+          DASH
+        )}
+      </td>
     </tr>
   );
 }
