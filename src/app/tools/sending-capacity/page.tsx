@@ -11,7 +11,7 @@ export default function SendingCapacityPage() {
   return (
     <div className="min-h-screen">
       <Header back={{ href: "/", label: "All tools" }} />
-      <main className="mx-auto max-w-6xl px-4 pb-24 sm:px-6">
+      <main className="mx-auto max-w-7xl px-4 pb-24 sm:px-6">
         <div className="py-8">
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Sending Capacity</h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground sm:text-base">

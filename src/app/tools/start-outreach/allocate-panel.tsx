@@ -204,7 +204,7 @@ export function AllocatePanel({
                 <span>
                   Shortfalls are from the capacity counted {new Date(capacity.finishedAt ?? capacity.updatedAt).toLocaleString()}{" "}
                   and the targets in{" "}
-                  <Link href="/tools/volume-targets" className="text-accent hover:underline">
+                  <Link href="/tools/sending-capacity?view=targets" className="text-accent hover:underline">
                     Volume Targets
                   </Link>
                   .

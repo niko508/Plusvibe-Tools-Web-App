@@ -1,26 +1,7 @@
-import type { Metadata } from "next";
-import { Header } from "@/components/header";
-import { VolumeTargetsTool } from "./tool";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "Volume Targets · Plusvibe Tools",
-  description: "The emails a day each client should carry, and the mix of Google and Azure inboxes that takes.",
-};
-
+// Volume Targets lives inside Sending Capacity now: the figures in its main
+// table, the typing-in on its "Set targets" tab. The old address still works.
 export default function VolumeTargetsPage() {
-  return (
-    <div className="min-h-screen">
-      <Header back={{ href: "/", label: "All tools" }} />
-      <main className="mx-auto max-w-6xl px-4 pb-24 sm:px-6">
-        <div className="py-8">
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Volume Targets</h1>
-          <p className="mt-2 max-w-2xl text-sm text-muted-foreground sm:text-base">
-            The emails a day each client should carry, and what its leads are made of — so
-            you can see how many Google and Azure inboxes each one needs.
-          </p>
-        </div>
-        <VolumeTargetsTool />
-      </main>
-    </div>
-  );
+  redirect("/tools/sending-capacity?view=targets");
 }
