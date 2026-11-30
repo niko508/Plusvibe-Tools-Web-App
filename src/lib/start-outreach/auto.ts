@@ -83,7 +83,18 @@ export interface AutoOutreachResult {
 
 export async function startAutomatedOutreach(
   apiKey: string,
-  input: { sourceWorkspaceId: string; destWorkspaceId: string; domains: string[]; label?: string }
+  input: {
+    sourceWorkspaceId: string;
+    destWorkspaceId: string;
+    domains: string[];
+    label?: string;
+    /**
+     * When given, only these addresses move — the page's "ready" inboxes —
+     * rather than every mailbox on the domains. The category is still read
+     * from the whole domain, as the page reads it.
+     */
+    onlyEmails?: string[];
+  }
 ): Promise<AutoOutreachResult> {
   const wanted = new Set(input.domains.map(lower).filter(Boolean));
   if (!input.sourceWorkspaceId || !input.destWorkspaceId) throw new AutoOutreachProblem("sourceWorkspaceId and destWorkspaceId are required.");
@@ -107,7 +118,10 @@ export async function startAutomatedOutreach(
     for (const i of list) counts.set(i.provider, (counts.get(i.provider) ?? 0) + 1);
     categoryFor.set(d, categoryOf([...counts.entries()], list.length));
   }
-  const inboxes: MovingInbox[] = found.map((i) => ({ ...i, category: categoryFor.get(i.domain) ?? null }));
+  const only = input.onlyEmails ? new Set(input.onlyEmails.map(lower).filter(Boolean)) : null;
+  const moving = only ? found.filter((i) => only.has(lower(i.email))) : found;
+  if (!moving.length) throw new AutoOutreachProblem(`None of the inboxes asked for are still in ${names.get(input.sourceWorkspaceId)}.`);
+  const inboxes: MovingInbox[] = moving.map((i) => ({ ...i, category: categoryFor.get(i.domain) ?? null }));
   const uncategorised = [...categoryFor].filter(([, c]) => !c).map(([d]) => d);
   if (uncategorised.length) {
     throw new AutoOutreachProblem(`Can't tell whether ${uncategorised.join(", ")} is Google or Microsoft, so there are no settings to apply.`);
@@ -152,6 +166,6 @@ export async function startAutomatedOutreach(
 
   const categories: Partial<Record<Category, number>> = {};
   for (const i of inboxes) if (i.category) categories[i.category] = (categories[i.category] ?? 0) + 1;
-  return { jobId, inboxes: inboxes.length, domains: [...byDomain.keys()], missing, categories, signaturesFrom };
+  return { jobId, inboxes: inboxes.length, domains: [...new Set(inboxes.map((i) => i.domain))], missing, categories, signaturesFrom };
 }
 

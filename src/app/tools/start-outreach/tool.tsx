@@ -57,6 +57,7 @@ import {
 /** The tool's three pages. */
 type OutreachView = "batch" | "settings" | "scheduled";
 import { OutreachSetup } from "./setup";
+import { AllocatePanel } from "./allocate-panel";
 import { OutreachSettingsPanel } from "./settings-panel";
 import { ScheduledPanel } from "./scheduled-panel";
 
@@ -638,6 +639,15 @@ export function StartOutreachTool() {
               </span>
             </p>
           )}
+
+          {/* The whole batch at once, shared by what each client is short of */}
+          <AllocatePanel
+            source={sourceWorkspace}
+            groups={fillable}
+            categories={categories}
+            workspaces={workspaces}
+            onQueued={onRunQueued}
+          />
 
           {/* Selection */}
           <div

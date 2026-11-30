@@ -240,6 +240,16 @@ export const TOOLS: Tool[] = [
     Icon: GaugeIcon,
   },
   {
+    slug: "volume-targets",
+    name: "Volume Targets",
+    tagline: "The daily volume each client should carry",
+    description:
+      "Set each client's daily volume target, measure the mix of Google and Microsoft leads it sends to, and see how many Google and Azure inboxes it needs to carry that target.",
+    status: "active",
+    color: "violet",
+    Icon: GaugeIcon,
+  },
+  {
     slug: "inbox-rotation",
     name: "Inbox Rotation",
     tagline: "Rotate the sending settings between a workspace's two sending groups",
