@@ -56,7 +56,15 @@ const draftOf = (c: ClientTarget): Draft => ({
 
 const pctOf = (share: number) => `${Math.round(share * 100)}%`;
 
-export function VolumeTargetsTool() {
+export function VolumeTargetsTool({
+  embedded = false,
+  onTargets,
+}: {
+  /** Inside Sending Capacity: only what is typed in, the figures being in its main table. */
+  embedded?: boolean;
+  /** Told whenever the stored targets change, so the page around it can follow. */
+  onTargets?: (targets: VolumeTargets) => void;
+} = {}) {
   const { hasKey, ready } = useApiKey();
   // Re-renders when General Settings arrive: the left-out workspaces and the per-inbox rates.
   useGeneralSettings();
@@ -99,6 +107,10 @@ export function VolumeTargetsTool() {
   useEffect(() => {
     if (ready && hasKey) void load();
   }, [ready, hasKey, load]);
+
+  useEffect(() => {
+    if (loaded) onTargets?.(targets);
+  }, [targets, loaded]);
 
   useEffect(() => {
     if (!saved) return;
@@ -237,6 +249,7 @@ export function VolumeTargetsTool() {
           from the new leads contacted over the last {MIX_WINDOW_DAYS} days and then kept until you measure it again.
           Type a Google % to use your own figure instead.
         </p>
+        {!embedded && (
         <p className="text-xs text-muted-foreground">
           {capacity ? (
             <>
@@ -250,6 +263,7 @@ export function VolumeTargetsTool() {
           </Link>{" "}
           to refresh it.
         </p>
+        )}
       </div>
 
       {error && (
@@ -268,17 +282,21 @@ export function VolumeTargetsTool() {
       ) : (
         <div className="pv-card p-4 sm:p-5">
           <div className="overflow-x-auto rounded-xl border border-border">
-            <table className="w-full min-w-[980px] text-sm">
+            <table className={`w-full text-sm ${embedded ? "min-w-[640px]" : "min-w-[980px]"}`}>
               <thead className="text-xs text-muted-foreground">
                 <tr>
                   <th className={`${HEAD_CELL} text-left`}>Plusvibe Workspace</th>
                   <th className={`${HEAD_CELL} text-right`}>Daily target</th>
                   <th className={`${HEAD_CELL} text-left`}>Lead mix, measured</th>
                   <th className={`${HEAD_CELL} text-right`}>Google %, typed</th>
-                  <th className={`${HEAD_CELL} text-right`}>Capacity</th>
-                  <th className={`${HEAD_CELL} text-right`}>Against target</th>
-                  <th className={`${HEAD_CELL} text-right`}>Google inboxes</th>
-                  <th className={`${HEAD_CELL} text-right`}>Azure inboxes</th>
+                  {!embedded && (
+                    <>
+                    <th className={`${HEAD_CELL} text-right`}>Capacity</th>
+                    <th className={`${HEAD_CELL} text-right`}>Against target</th>
+                    <th className={`${HEAD_CELL} text-right`}>Google inboxes</th>
+                    <th className={`${HEAD_CELL} text-right`}>Azure inboxes</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -348,6 +366,8 @@ export function VolumeTargetsTool() {
                           data-share
                         />
                       </td>
+                      {!embedded && (
+                        <>
                       <td className="px-3 py-2 text-right tabular-nums">
                         {r.need ? formatNumber(r.need.capacity) : <span className="text-muted-foreground">—</span>}
                       </td>
@@ -360,16 +380,18 @@ export function VolumeTargetsTool() {
                       <td className="px-3 py-2 text-right tabular-nums">
                         {r.need?.azure ? <Need need={r.need.azure.need} /> : <span className="text-muted-foreground">—</span>}
                       </td>
+                        </>
+                      )}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          <p className="mt-3 text-xs text-muted-foreground">
+          {!embedded && <p className="mt-3 text-xs text-muted-foreground">
             Google and Azure inboxes: how many to add (+) or that are spare, to carry the target at that lead mix. New
             Azure inboxes are counted as Azure 25s.
-          </p>
+          </p>}
         </div>
       )}
     </div>
