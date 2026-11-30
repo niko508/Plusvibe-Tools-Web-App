@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAccountKey } from "@/lib/plusvibe-server";
 import { errorResponse } from "@/lib/api-response";
-import { startAutomatedOutreach } from "@/lib/start-outreach/auto";
+import { inboxesOn, startAutomatedOutreach } from "@/lib/start-outreach/auto";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +52,12 @@ export async function POST(request: Request) {
       }
     }
 
+    // The warming workspace is read ONCE, before anything moves. The first run
+    // starts emptying it straight away, and a list read a page at a time while
+    // it shortens skips inboxes — which left part of a domain behind.
+    const lower = (v: string) => v.toLowerCase();
+    const sourceInboxes = await inboxesOn(apiKey, sourceWorkspaceId, new Set(moves.flatMap((m) => m.domains.map(lower))));
+
     const results = [];
     for (const m of moves) {
       try {
@@ -60,6 +66,7 @@ export async function POST(request: Request) {
           destWorkspaceId: m.destWorkspaceId,
           domains: m.domains,
           onlyEmails: m.emails,
+          sourceInboxes,
         });
         results.push({ destWorkspaceId: m.destWorkspaceId, jobId: r.jobId, inboxes: r.inboxes, signaturesFrom: r.signaturesFrom });
       } catch (err) {
