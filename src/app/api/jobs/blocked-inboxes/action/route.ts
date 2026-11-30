@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { requireAccountKey } from "@/lib/plusvibe-server";
 import { errorResponse } from "@/lib/api-response";
 import {
+  checkWatchNow,
   confirmAllDomainInboxes,
+  decideWatch,
+  intakeWatch,
   confirmAllInboxes,
   confirmDomainInboxes,
   confirmInbox,
@@ -26,6 +29,8 @@ export const dynamic = "force-dynamic";
 //     | { action: "check", email }   — run one inbox by hand, as Clay would
 //     | { action: "tenant-block", domain } — block a whole domain by hand
 //     | { action: "hide-domain", domain }  — take a domain's card off Home
+//     | { action: "watch", domain } — watch a listed domain by hand
+//     | { action: "watch-check" | "watch-remove" | "watch-keep", domain }
 //
 // Like the list, the log is shared rather than per key, so a valid key is
 // what gates it; the work itself runs with the server's own key.
@@ -69,6 +74,20 @@ export async function POST(request: Request) {
         if (!body.domain) return NextResponse.json({ error: "domain is required" }, { status: 400 });
         const ok = await hideInboxDomain(body.domain);
         if (!ok) return NextResponse.json({ error: "That domain can't be removed right now." }, { status: 409 });
+        return NextResponse.json({ ok });
+      }
+      case "watch": {
+        const r = await intakeWatch({ domain: body.domain, email: body.email, source: "manual" });
+        if (r.outcome === "invalid") return NextResponse.json({ error: r.reason }, { status: 400 });
+        return NextResponse.json({ ok: true, outcome: r.outcome, domain: r.domain });
+      }
+      case "watch-check":
+      case "watch-remove":
+      case "watch-keep": {
+        if (!body.domain) return NextResponse.json({ error: "domain is required" }, { status: 400 });
+        const ok =
+          body.action === "watch-check" ? await checkWatchNow(body.domain) : await decideWatch(body.domain, body.action === "watch-remove" ? "remove" : "keep");
+        if (!ok) return NextResponse.json({ error: "That domain can't do that right now." }, { status: 409 });
         return NextResponse.json({ ok });
       }
       case "tenant-block": {

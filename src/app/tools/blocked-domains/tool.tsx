@@ -17,6 +17,7 @@ import { InboxCard } from "./inbox-card";
 import { BlockedDomainsList, blockedDomainRows } from "./blocked-lists";
 import { StatsView } from "./stats-view";
 import { GoogleStopsView, isGoogleStop } from "./google-stops";
+import { WatchingView, isWatched, needsDecision } from "./watching";
 import { SettingsView } from "./settings-view";
 import { DomainEventCard, TenantBlocksView, isTenantBlock, isWholeDomainBlock } from "./tenant-blocks";
 
@@ -26,9 +27,10 @@ const POLL_IDLE_MS = 20000;
 /** Recent runs shown on Home before "more". */
 const RECENT = 15;
 
-type Section = "home" | "domains" | "tenants" | "google" | "stats" | "settings";
+type Section = "home" | "watching" | "domains" | "tenants" | "google" | "stats" | "settings";
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "home", label: "Home" },
+  { id: "watching", label: "Watching" },
   { id: "domains", label: "Blocked Domains" },
   { id: "tenants", label: "Tenant Blocks" },
   { id: "google", label: "Stop Sending to Google" },
@@ -76,7 +78,7 @@ export function BlockedDomainsTool() {
     const active =
       view.jobs.some((j) => busy(j.status)) ||
       (view.inboxJobs ?? []).some((j) => busy(j.status)) ||
-      (view.inboxDomains ?? []).some((d) => d.cancelRequestedAt !== undefined && d.cancelledAt === undefined);
+      (view.inboxDomains ?? []).some((d) => (d.cancelRequestedAt !== undefined && d.cancelledAt === undefined) || d.watch?.running === true);
     pollRef.current = setTimeout(() => void refresh(), active ? POLL_ACTIVE_MS : POLL_IDLE_MS);
     return () => {
       if (pollRef.current) clearTimeout(pollRef.current);
@@ -208,6 +210,8 @@ export function BlockedDomainsTool() {
   const badge = (id: Section) =>
     id === "home"
       ? stats.waiting
+      : id === "watching"
+        ? (view?.inboxDomains ?? []).filter((d) => isWatched(d) && !d.watch!.decision).length
       : id === "domains"
           ? domainCount
           : id === "tenants"
@@ -235,7 +239,7 @@ export function BlockedDomainsTool() {
               {s.label}
               {n > 0 && (
                 <span
-                  className={`rounded-full px-1.5 text-[10px] tabular-nums ${current ? "bg-accent/15" : "bg-muted"} ${s.id === "home" ? "text-warning" : ""}`}
+                  className={`rounded-full px-1.5 text-[10px] tabular-nums ${current ? "bg-accent/15" : "bg-muted"} ${s.id === "home" || (s.id === "watching" && (view?.inboxDomains ?? []).some(needsDecision)) ? "text-warning" : ""}`}
                   title={s.id === "home" ? "Blocked inboxes waiting for you" : undefined}
                 >
                   {formatNumber(n)}
@@ -258,6 +262,13 @@ export function BlockedDomainsTool() {
       )}
       {section === "tenants" && (
         <TenantBlocksView states={view?.inboxDomains ?? []} jobs={inboxJobs} cancelAfter={view?.settings.cancelAfterDeleted ?? 13} />
+      )}
+      {section === "watching" && (
+        <WatchingView
+          states={view?.inboxDomains ?? []}
+          busy={busyId?.startsWith("watch:") ? busyId.slice("watch:".length) : null}
+          onAction={(action, domain) => withBusy(`watch:${domain}`, () => blockedInboxAction({ action, domain }))}
+        />
       )}
       {section === "google" && (
         <GoogleStopsView

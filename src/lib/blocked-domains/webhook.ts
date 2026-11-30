@@ -2,7 +2,7 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
-import { intakeGoogleStop, intakeTenantBlock } from "@/lib/jobs/blocked-inboxes";
+import { intakeGoogleStop, intakeTenantBlock, intakeWatch } from "@/lib/jobs/blocked-inboxes";
 import { NO_GOOGLE_TAG } from "@/lib/jobs/blocked-inboxes-types";
 
 // The Clay webhook, as a handler both route paths share.
@@ -10,7 +10,9 @@ import { NO_GOOGLE_TAG } from "@/lib/jobs/blocked-inboxes-types";
 // Called by Clay for a bounce row whose Domain Blocked, Tenant Block or Stop
 // Sending to Google column says YES.
 // Body: { email, domain?, domain_blocked?, tenant_block?, stop_sending_to_google?, bounce_reason?, source? }
-//   Domain Blocked / Tenant Block  the sender's whole domain is blocked: every
+//   Domain Blocked                 the sender's domain is WATCHED: nothing is stopped; its
+//                                  replies before and after the listing are compared
+//   Tenant Block                   the sender's whole domain is blocked: every
 //                                  inbox on it stopped and deleted, the sheet updated
 //   Stop Sending to Google         every inbox on the domain tagged No Sending to Google
 // A body without domain_blocked and stop_sending_to_google is Clay's older
@@ -92,6 +94,25 @@ export async function handleBlockedDomainWebhook(request: Request) {
   // Blocked said YES, so it counts as Domain Blocked.
   const tenant = flagged(TENANT_BLOCK_KEYS);
   const domainBlocked = flagged(DOMAIN_BLOCKED_KEYS) || (!has(DOMAIN_BLOCKED_KEYS) && !has(STOP_GOOGLE_KEYS) && !tenant);
+  // Domain Blocked alone no longer removes anything: the domain is watched,
+  // and its replies before and after the listing compared. Tenant Block
+  // still blocks the whole domain at once.
+  if (domainBlocked && !tenant) {
+    const r = await intakeWatch({ email, domain, source });
+    if (r.outcome === "invalid") return NextResponse.json({ status: "invalid", error: r.reason }, { status: 400 });
+    if (r.outcome === "duplicate") {
+      return NextResponse.json({
+        status: "already_handled",
+        action: "watch",
+        domain: r.domain,
+        message: r.state.watch ? `${r.domain} is already being watched. Nothing to do.` : `${r.domain} is already blocked. Nothing to do.`,
+      });
+    }
+    return NextResponse.json(
+      { status: "accepted", action: "watch", domain: r.domain, message: `${r.domain} is now watched: nothing is stopped; its replies are compared before and after the listing.` },
+      { status: 202 }
+    );
+  }
   if (tenant || domainBlocked) {
     const column = tenant ? "tenant-block" : "domain-blocked";
     const r = await intakeTenantBlock({ email, domain, source, column });

@@ -24,6 +24,7 @@
 
 import type { InboxFigures, InboxRates, InboxVerdict, RemovalRule } from "@/lib/blocked-inboxes/rules";
 import type { ProviderBucket } from "@/lib/plusvibe-providers";
+import type { Side, WatchVerdict } from "@/lib/blocked-inboxes/watch";
 
 export type { InboxFigures, InboxRates, InboxVerdict, ProviderBucket };
 
@@ -183,6 +184,8 @@ export interface InboxDomainState {
   blockColumn?: "domain-blocked" | "tenant-block";
   /** Clay's Stop Sending to Google: every inbox on the domain tagged No Sending to Google. */
   googleStop?: GoogleStopState;
+  /** Clay's Domain Blocked: the domain is watched, not removed (lib/blocked-inboxes/watch). */
+  watch?: DomainWatch;
   /** Where the domain was bought (📋 Domains' host column), or its registrar when the sheet has none. */
   domainHost?: string;
   registrar?: string;
@@ -204,6 +207,43 @@ export interface InboxDomainState {
   tenantAlreadyQueued?: boolean;
   errors: string[];
   updatedAt: number;
+}
+
+/** One look at a watched domain. */
+export interface WatchCheck {
+  at: number;
+  /** Days since the listing. */
+  day: number;
+  after: Side;
+  /** The domain's standing after as a percentage of its standing before. */
+  change: number | null;
+}
+
+/** A listed domain being watched: its figures before the listing, and each look since. */
+export interface DomainWatch {
+  listedAt: number;
+  /** "clay", or "manual". */
+  source: string;
+  /** The inbox Clay sent it with. */
+  email?: string;
+  /** Clay sent it again while it was watched. */
+  hits: number;
+  running?: boolean;
+  /** The provider most of its inboxes are on, and how many inboxes. */
+  provider?: ProviderBucket;
+  inboxes?: number;
+  workspaceId?: string;
+  workspaceName?: string;
+  before?: Side;
+  /** Newest last. */
+  checks: WatchCheck[];
+  lastCheckAt?: number;
+  verdict?: WatchVerdict;
+  verdictAt?: number;
+  /** What a person did about it. */
+  decision?: "removed" | "kept";
+  decidedAt?: number;
+  errors: string[];
 }
 
 export const NO_GOOGLE_TAG = "No Sending to Google";

@@ -142,11 +142,14 @@ export function SettingsView({
           and the sheet isn&apos;t touched. Every YES row checks the domain again and tags any inbox still missing the tag.
         </p>
         <p className="mt-2 text-xs text-muted-foreground" data-tenant-block-doc>
-          <strong>Domain Blocked or Tenant Block:</strong> the sender&apos;s whole domain is blocked: every inbox on it
-          stopped and deleted{view?.settings.autoDelete ? "" : " (once you confirm, while Auto-delete is off)"}, the domain set Not Active,
-          and the domain and its tenant added to 🚯 Tenants to Cancel (a Google inbox goes on 🛑 Google Inboxes to Cancel). Once per
-          domain; later YES rows for it are only counted. A body without domain_blocked or stop_sending_to_google counts as Domain
-          Blocked.
+          <strong>Domain Blocked:</strong> the sender&apos;s domain is watched, not removed (the Watching tab). It keeps sending
+          while its replies before and after the listing are compared; you decide what happens to one that comes out affected. A body
+          without domain_blocked or stop_sending_to_google counts as Domain Blocked.
+          <br />
+          <strong>Tenant Block:</strong> the sender&apos;s whole domain is blocked at once: every inbox on it stopped and deleted
+          {view?.settings.autoDelete ? "" : " (once you confirm, while Auto-delete is off)"}, the domain set Not Active, and the domain
+          and its tenant added to 🚯 Tenants to Cancel (a Google inbox goes on 🛑 Google Inboxes to Cancel). Once per domain; later YES
+          rows for it are only counted.
         </p>
         <div className="mt-3 flex items-center gap-2">
           <code className="flex-1 truncate rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs">{url}</code>

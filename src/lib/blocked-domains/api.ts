@@ -191,6 +191,65 @@ export async function fetchInboxStats(
   return { rows: perInbox, source: "per-inbox", errors };
 }
 
+/** One inbox's figures, day by day. */
+export interface InboxDays {
+  id: string;
+  email: string;
+  days: { date: string; sent: number; contacted: number; replies: number; ooo: number }[];
+}
+
+/**
+ * Day-by-day figures for a set of inboxes, from the bulk endpoint's chart.
+ * What a before/after comparison is cut from: one read covers both windows.
+ */
+export async function fetchInboxDays(
+  apiKey: string,
+  workspaceId: string,
+  inboxes: Inbox[],
+  range: { start: string; end: string }
+): Promise<InboxDays[]> {
+  const out: InboxDays[] = [];
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
+  for (let i = 0; i < inboxes.length; i += STATS_CHUNK) {
+    const part = inboxes.slice(i, i + STATS_CHUNK);
+    await acquireSlot();
+    const data = await plusvibeGet<unknown>({
+      apiKey,
+      path: "/account/email-stats/bulk",
+      query: {
+        workspace_id: workspaceId,
+        start_date: range.start,
+        end_date: range.end,
+        email_acc_ids: part.map((p) => p.id).join(","),
+        include_chart: "true",
+        limit: String(STATS_CHUNK),
+      },
+    });
+    const raw = Array.isArray(data)
+      ? (data as Array<Record<string, unknown>>)
+      : Array.isArray((data as { accounts?: unknown })?.accounts)
+        ? (data as { accounts: Array<Record<string, unknown>> }).accounts
+        : [];
+    for (const r of raw) {
+      const chart = Array.isArray(r.chart) ? (r.chart as Array<Record<string, unknown>>) : [];
+      out.push({
+        id: String(r.email_acc_id ?? r.id ?? r._id ?? "").trim(),
+        email: String(r.email ?? "").trim().toLowerCase(),
+        days: chart
+          .map((c) => ({
+            date: String(c.date ?? "").slice(0, 10),
+            sent: n(c.total_sent_count),
+            contacted: n(c.total_new_lead_contacted_count ?? c.total_unique_contacted_count ?? c.total_contacted_count),
+            replies: n(c.total_reply_count),
+            ooo: n(c.total_ooo_reply_count),
+          }))
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date)),
+      });
+    }
+  }
+  return out;
+}
+
 /**
  * Stops a set of inboxes sending, without deleting them.
  *

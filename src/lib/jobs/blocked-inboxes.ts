@@ -26,7 +26,8 @@ import {
   planQueueTabWrites,
   type QueueEntry,
 } from "@/lib/blocked-domains/sheet-plan";
-import { deleteInbox, fetchInboxStats, listInboxes, listWorkspaces, quarantineInboxes, type Inbox } from "@/lib/blocked-domains/api";
+import { deleteInbox, fetchInboxDays, fetchInboxStats, listInboxes, listWorkspaces, quarantineInboxes, type Inbox } from "@/lib/blocked-domains/api";
+import { EARLY_DAY, VERDICT_DAY, add, compare, daysSince, judgeWatch, sumDays, windows, NO_FIGURES, type Figures, type Side } from "@/lib/blocked-inboxes/watch";
 import type { Workspace } from "@/lib/plusvibe-types";
 import { loadSettings } from "@/lib/blocked-domains/settings";
 import { lookupRegistrar } from "@/lib/blocked-domains/registrar";
@@ -90,7 +91,7 @@ const MAX_RUNS = 3;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** An inbox to check, a confirmed deletion, or a whole domain to cancel (its id is the domain). */
-type QueueKind = "run" | "delete" | "cancel" | "google-stop";
+type QueueKind = "run" | "delete" | "cancel" | "google-stop" | "watch";
 
 // One copy of the state per process, however many times Next.js loads this
 // module (the start-up hook and the API routes are bundled apart).
@@ -240,12 +241,22 @@ async function load() {
 }
 
 const googleStopId = (domain: string) => `google-stop:${domain}`;
+const watchId = (domain: string) => `watch:${domain}`;
 
 /** Loads the log at boot, so runs a deploy cut off carry on with nobody looking. */
 export async function bootResume(): Promise<void> {
   await loadOnce();
   void backfillGoogleStops().catch(() => undefined);
   void backfillTenantReasons().catch(() => undefined);
+  // Watched domains: a look that came due while the process was down, and
+  // then every hour.
+  for (const d of domains.values()) if (d.watch) d.watch.running = false;
+  enqueueDueWatches();
+  const w = globalThis as { __pvWatchTimer?: ReturnType<typeof setInterval> };
+  if (!w.__pvWatchTimer) {
+    w.__pvWatchTimer = setInterval(enqueueDueWatches, 60 * 60 * 1000);
+    w.__pvWatchTimer.unref?.();
+  }
   // A registry that didn't answer is asked again later, so a domain's
   // platform is found even when the first lookup failed.
   const g = globalThis as { __pvPlatformBackfill?: ReturnType<typeof setInterval> };
@@ -342,6 +353,15 @@ async function timedOut(id: string, kind: QueueKind) {
     }
     return;
   }
+  if (kind === "watch") {
+    const d = domains.get(id.slice("watch:".length));
+    if (d?.watch?.running) {
+      d.watch.running = false;
+      watchError(d.watch, `Reading its figures took over ${RUN_LIMIT_MS / 60000} minutes; it is tried again within the hour.`);
+      await persistDomains();
+    }
+    return;
+  }
   if (kind === "cancel") {
     const d = domains.get(id);
     if (d?.cancelling) domainError(d, `Blocking ${id} has taken over ${RUN_LIMIT_MS / 60000} minutes; the line moved on without it.`);
@@ -376,7 +396,9 @@ function pump() {
           ? runDelete(next.id)
           : next.kind === "google-stop"
             ? stopSendingToGoogle(next.id.slice("google-stop:".length))
-            : cancelDomain(next.id);
+            : next.kind === "watch"
+              ? runWatch(next.id.slice("watch:".length))
+              : cancelDomain(next.id);
     // A run that outlasts its limit gives its place up, so one that hangs
     // can't hold the line; it is marked, and still finishes if it ever does.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1070,6 +1092,168 @@ export async function intakeTenantBlock(args: {
   await persistDomains();
   enqueue(domain, "cancel");
   return { outcome: "accepted", domain };
+}
+
+// --- Watching a listed domain -------------------------------------------------
+//
+// Clay's Domain Blocked no longer removes anything. The domain is watched:
+// its figures from before the listing are kept, and it is looked at again 14
+// and 28 days later (lib/blocked-inboxes/watch). "Affected" is a flag for a
+// person; removing it is their click.
+
+export type WatchResult =
+  | { outcome: "accepted"; domain: string }
+  | { outcome: "duplicate"; domain: string; state: InboxDomainState }
+  | { outcome: "invalid"; reason: string };
+
+function watchError(w: NonNullable<InboxDomainState["watch"]>, text: string) {
+  if (w.errors.length < MAX_INBOX_ERRORS) w.errors.push(text);
+}
+
+export async function intakeWatch(args: { email?: unknown; domain?: unknown; source?: string }): Promise<WatchResult> {
+  await loadOnce();
+  const email = args.email === undefined ? null : normalizeEmail(args.email);
+  const raw = email ? email.slice(email.lastIndexOf("@") + 1) : typeof args.domain === "string" ? args.domain : "";
+  const domain = raw.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+  if (!DOMAIN_RE.test(domain)) {
+    return { outcome: "invalid", reason: `"${String(args.email ?? args.domain ?? "")}" is neither an email address nor a domain` };
+  }
+  const d = domainState(domain);
+  // Already blocked as a whole, or already watched: only counted.
+  if (d.cancelledAt !== undefined || d.cancelling || d.cancelRequestedAt !== undefined) {
+    d.tenantBlockHits = (d.tenantBlockHits ?? 0) + 1;
+    d.updatedAt = Date.now();
+    await persistDomains();
+    return { outcome: "duplicate", domain, state: d };
+  }
+  if (d.watch) {
+    d.watch.hits += 1;
+    d.updatedAt = Date.now();
+    await persistDomains();
+    return { outcome: "duplicate", domain, state: d };
+  }
+  d.watch = { listedAt: Date.now(), source: args.source || "clay", email: email ?? undefined, hits: 0, checks: [], errors: [] };
+  d.updatedAt = Date.now();
+  await persistDomains();
+  enqueue(watchId(domain), "watch");
+  return { outcome: "accepted", domain };
+}
+
+/** Whether a watched domain is due a look: no baseline yet, or an early or verdict day it hasn't had. */
+function watchDue(w: NonNullable<InboxDomainState["watch"]>, now: number): boolean {
+  if (w.running || w.decision) return false;
+  // No baseline yet (the first read failed): tried again, at most hourly.
+  if (!w.before) return w.lastCheckAt === undefined || now - w.lastCheckAt > 60 * 60 * 1000;
+  const day = daysSince(w.listedAt, now);
+  const lastDay = w.checks.length > 0 ? w.checks[w.checks.length - 1].day : -1;
+  return (day >= VERDICT_DAY && lastDay < VERDICT_DAY) || (day >= EARLY_DAY && lastDay < EARLY_DAY);
+}
+
+function enqueueDueWatches() {
+  const now = Date.now();
+  for (const d of domains.values()) if (d.watch && d.cancelledAt === undefined && watchDue(d.watch, now)) enqueue(watchId(d.domain), "watch");
+}
+
+/**
+ * One look at a watched domain: where its inboxes are, its figures before
+ * the listing (kept from the first look) and since, against the rest of its
+ * workspace on the same provider.
+ */
+async function runWatch(domain: string, manual = false): Promise<void> {
+  await loadOnce();
+  const d = domainState(domain);
+  const w = d.watch;
+  if (!w || w.running) return;
+  w.running = true;
+  await persistDomains();
+  const apiKey = serverApiKey();
+  const now = Date.now();
+  try {
+    if (!apiKey) throw new Error("PLUSVIBE_API_KEY is not set on the server");
+    const places = await inboxesOnDomain(apiKey, domain, now - CACHE_MS);
+    if (places.length === 0) throw new Error(`no inboxes on ${domain} were found in any workspace`);
+    // Judged where most of its inboxes are, on the provider most of them use.
+    const place = [...places].sort((a, b) => b.inboxes.length - a.inboxes.length)[0];
+    const counts = { google: 0, microsoft: 0, other: 0 };
+    for (const i of place.inboxes) counts[bucketOf(i.provider)] += 1;
+    const provider = (Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0]) as keyof typeof counts;
+    w.provider = provider;
+    w.inboxes = places.reduce((n, p) => n + p.inboxes.length, 0);
+    w.workspaceId = place.workspaceId;
+    w.workspaceName = place.workspaceName;
+    d.workspaceId = d.workspaceId ?? place.workspaceId;
+    d.workspaceName = d.workspaceName ?? place.workspaceName;
+    d.provider = d.provider ?? provider;
+    if (!d.domainHost && !d.registrar) Object.assign(d, await hostOf(domain, () => platformFromTags(apiKey, places)));
+
+    const today = toApiDate(new Date(now));
+    const listed = toApiDate(new Date(w.listedAt));
+    const win = windows(listed, today);
+    const all = (await workspaceInboxes(apiKey, place.workspaceId, now - CACHE_MS)).filter((i) => bucketOf(i.provider) === provider);
+    const days = await fetchInboxDays(apiKey, place.workspaceId, all, { start: win.before.start, end: today });
+    const onDomain = new Set(place.inboxes.map((i) => i.id));
+    const sideOf = (range: { start: string; end: string }): Side => {
+      let dom: Figures = NO_FIGURES;
+      let rest: Figures = NO_FIGURES;
+      for (const r of days) {
+        const f = sumDays(r.days.map((x) => ({ ...x })), range.start, range.end);
+        if (onDomain.has(r.id) || r.email.endsWith(`@${domain}`)) dom = add(dom, f);
+        else rest = add(rest, f);
+      }
+      return { ...range, domain: dom, workspace: rest };
+    };
+    // The before side is kept from the first look: later, inboxes may be gone.
+    if (!w.before) w.before = sideOf(win.before);
+    const day = daysSince(w.listedAt, now);
+    if (day >= 1) {
+      const after = sideOf(win.after);
+      const c = compare(w.before, after);
+      w.checks = [...w.checks, { at: now, day, after, change: c.change }].slice(-12);
+      const verdict = judgeWatch({ day, googleHosted: provider === "google", before: w.before, after });
+      if (verdict && !w.decision && !(manual && w.verdict && day < VERDICT_DAY)) {
+        w.verdict = verdict;
+        w.verdictAt = now;
+      }
+    }
+    w.errors = [];
+  } catch (err) {
+    watchError(w, `Could not read ${domain}'s figures: ${msg(err)}`);
+  } finally {
+    w.running = false;
+    w.lastCheckAt = now;
+    d.updatedAt = Date.now();
+    await persistDomains();
+  }
+}
+
+/** A look right now, from the page. Recorded like any other; never undoes a verdict. */
+export async function checkWatchNow(domain: string): Promise<boolean> {
+  await loadOnce();
+  const d = domains.get(domain.trim().toLowerCase());
+  if (!d?.watch || d.watch.running) return false;
+  void runWatch(d.domain, true).catch(() => undefined);
+  return true;
+}
+
+/**
+ * A person's call on a watched domain. "remove" blocks it the way Domain
+ * Blocked always did — every inbox stopped and deleted, Not Active, tenant
+ * queued; "keep" ends the watch with nothing touched.
+ */
+export async function decideWatch(domain: string, decision: "remove" | "keep"): Promise<boolean> {
+  await loadOnce();
+  const d = domains.get(domain.trim().toLowerCase());
+  const w = d?.watch;
+  if (!d || !w || w.decision) return false;
+  w.decision = decision === "remove" ? "removed" : "kept";
+  w.decidedAt = Date.now();
+  d.updatedAt = Date.now();
+  await persistDomains();
+  if (decision === "remove") {
+    const r = await intakeTenantBlock({ domain: d.domain, email: w.email, source: w.source, column: "domain-blocked" });
+    return r.outcome !== "invalid";
+  }
+  return true;
 }
 
 export type GoogleStopResult =
