@@ -15,6 +15,8 @@ import {
   COLUMN_LABELS,
   DAILY_PER_INBOX,
   excludedWorkspaces,
+  limitsInWords,
+  usualLimit,
   csvNameFor,
   toCsv,
   type WorkspaceCapacity,
@@ -241,6 +243,7 @@ export function CapacityTool() {
           ))}
           · Azure 25 is a domain with 25 mailboxes or fewer, Azure 50 one with more · every inbox counts, sending or not
         </p>
+        {totals && <LimitsInUse totals={totals} />}
         <p className="text-xs text-muted-foreground" data-excluded>
           Always left out: {(() => {
             const names = excludedWorkspaces().map((w) => `“${w}”`);
@@ -274,7 +277,12 @@ export function CapacityTool() {
                     key={c}
                     label={COLUMN_LABELS[c]}
                     value={formatNumber(totals.counts[c])}
-                    sub={`${DAILY_PER_INBOX[c]} a day each`}
+                    sub={(() => {
+                      const set = totals.limitsComplete ? usualLimit(totals.limits[c]) : null;
+                      return set === null || set === DAILY_PER_INBOX[c]
+                        ? `${DAILY_PER_INBOX[c]} a day each`
+                        : `counted at ${DAILY_PER_INBOX[c]} a day · ${set} set in Plusvibe`;
+                    })()}
                   />
                 ))}
               </div>
@@ -520,5 +528,44 @@ function Row({ row, need, measured }: { row: WorkspaceCapacity; need: ClientNeed
         )}
       </td>
     </tr>
+  );
+}
+
+/**
+ * The campaign limits the inboxes are actually set to in Plusvibe, per
+ * category — next to the rates the capacity is counted at, with a warning
+ * where the two have drifted apart.
+ */
+function LimitsInUse({ totals }: { totals: NonNullable<CapacityJob["totals"]> }) {
+  if (!totals.limitsComplete) {
+    return (
+      <p className="text-xs text-muted-foreground" data-limits>
+        Limits set in Plusvibe: press <strong>Refresh</strong> to read them.
+      </p>
+    );
+  }
+  const drift = CAPACITY_ORDER.map((c) => ({ c, set: usualLimit(totals.limits[c]) })).filter(
+    (d) => d.set !== null && d.set !== DAILY_PER_INBOX[d.c]
+  );
+  return (
+    <div className="space-y-1" data-limits>
+      <p className="text-xs text-muted-foreground">
+        Campaign limits set in Plusvibe now:{" "}
+        {CAPACITY_ORDER.filter((c) => totals.counts[c] > 0).map((c) => (
+          <span key={c} className="mr-3 inline-block">
+            <span className="font-medium text-foreground">{COLUMN_LABELS[c]}</span> {limitsInWords(totals.limits[c])}
+          </span>
+        ))}
+      </p>
+      {drift.map(({ c, set }) => (
+        <p key={c} className="flex gap-1.5 text-xs text-warning" data-limit-drift={c}>
+          <AlertIcon size={13} className="mt-0.5 shrink-0" />
+          <span>
+            Most {COLUMN_LABELS[c]} are set to {set} a day in Plusvibe, but capacity counts them at{" "}
+            {DAILY_PER_INBOX[c]}. If {set} is the new normal, change it under General Settings → Sending capacity.
+          </span>
+        </p>
+      ))}
+    </div>
   );
 }

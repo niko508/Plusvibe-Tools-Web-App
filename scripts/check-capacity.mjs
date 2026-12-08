@@ -96,7 +96,7 @@ eq("the counts are summed", t.counts, { google: 3, azure50: 30, azure25: 10 });
 eq("…and so are the capacities", [t.google, t.microsoft, t.total], [39, 140, 179]);
 eq("…with the workspaces and inboxes counted", [t.workspaces, t.inboxes, t.uncategorized], [3, 45, 2]);
 eq("nothing counted is all zeroes",
-  totalsOf([]), { counts: emptyCounts(), workspaces: 0, inboxes: 0, uncategorized: 0, google: 0, microsoft: 0, total: 0 });
+  totalsOf([]), { counts: emptyCounts(), limits: { google: {}, azure50: {}, azure25: {} }, limitsComplete: true, workspaces: 0, inboxes: 0, uncategorized: 0, google: 0, microsoft: 0, total: 0 });
 // The table is read to find where the capacity is, so the biggest is first —
 // by EMAILS A DAY, not inbox count: ten Azure 25s outsend three Google seats.
 eq("biggest sender first",
@@ -114,6 +114,33 @@ eq("a workspace name with a comma is quoted",
   toCsv([capacityOf({ workspaceId: "x", workspaceName: "Ikoni, Digital" }, seats(1, "g.com", G))]).split("\n")[1],
   '"Ikoni, Digital",1,0,0,13,0,13');
 eq("the file is named for the day", csvNameFor(new Date("2026-09-21T10:00:00Z")), "sending-capacity-2026-09-21.csv");
+
+// --- the limits set in Plusvibe ---------------------------------------------
+console.log("--- the limits set in Plusvibe");
+{
+  const { usualLimit, limitsInWords, limitEntries } = C;
+  const withLimit = (n, domain, provider, dailyLimit) =>
+    seats(n, domain, provider).map((s, i) => ({ ...s, email: `${dailyLimit}-${i}@${domain}`, dailyLimit }));
+  const row = capacityOf(ws, [
+    ...withLimit(5, "g.com", G, 20),
+    ...withLimit(2, "g.com", G, 0),
+    ...seats(1, "h.com", G),
+    ...withLimit(4, "small.io", M, 5),
+  ]);
+  eq("each category tallies its inboxes by daily limit", row.limits,
+    { google: { "20": 5, "0": 2, unknown: 1 }, azure50: {}, azure25: { "5": 4 } });
+  eq("biggest group first", limitEntries(row.limits.google).map((e) => e.limit), ["20", "0", "unknown"]);
+  eq("the usual limit ignores stopped and unknown inboxes", usualLimit(row.limits.google), 20);
+  eq("…and is null when nothing sends", usualLimit({ "0": 3 }), null);
+  eq("in words", limitsInWords(row.limits.google), "20 a day on 5 · 0 on 2 · not reported on 1");
+  eq("an empty category says so", limitsInWords({}), "no inboxes");
+  const t = totalsOf([row, capacityOf(ws, withLimit(3, "k.com", G, 20))]);
+  eq("totals add the tallies up", t.limits.google, { "20": 8, "0": 2, unknown: 1 });
+  eq("…and know they are complete", t.limitsComplete, true);
+  const old = { ...row };
+  delete old.limits;
+  eq("a snapshot from before limits were recorded is flagged", totalsOf([old, row]).limitsComplete, false);
+}
 
 console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

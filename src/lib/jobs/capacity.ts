@@ -102,7 +102,9 @@ async function loadOnce() {
         parsed.rows = Array.isArray(parsed.rows) ? parsed.rows : [];
         parsed.excluded = Array.isArray(parsed.excluded) ? parsed.excluded : [];
         parsed.errors = Array.isArray(parsed.errors) ? parsed.errors : [];
-        parsed.totals = parsed.totals ?? totalsOf(parsed.rows);
+        // Recounted from the rows, so a snapshot stored before a field was added
+        // still reads with every field the page expects.
+        parsed.totals = totalsOf(parsed.rows);
         records.set(parsed.id, parsed);
         meta.set(parsed.id, { fingerprint, aborted: false });
       } catch {

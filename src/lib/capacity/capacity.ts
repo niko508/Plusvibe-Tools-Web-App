@@ -70,6 +70,8 @@ export interface InboxLike {
   email: string;
   /** Plusvibe's provider key, e.g. GOOGLE_WORKSPACE. */
   provider?: string;
+  /** The campaign emails a day set on the inbox in Plusvibe, when known. */
+  dailyLimit?: number;
 }
 
 export type CategoryCounts = Record<Category, number>;
@@ -78,11 +80,73 @@ export function emptyCounts(): CategoryCounts {
   return { google: 0, azure50: 0, azure25: 0 };
 }
 
+// --- The limits set in Plusvibe ------------------------------------------------
+//
+// The rates above are what this tool PLANS on. What each inbox is actually
+// allowed to send is set on the inbox in Plusvibe, and the two drift apart
+// whenever limits are changed there. So every count also records the limits
+// it found: how many inboxes in each category are set to each daily limit.
+
+/** Inboxes per daily limit, keyed by the limit ("20") or "unknown". */
+export type LimitTally = Record<string, number>;
+export type LimitCounts = Record<Category, LimitTally>;
+
+export const UNKNOWN_LIMIT = "unknown";
+
+export function emptyLimits(): LimitCounts {
+  return { google: {}, azure50: {}, azure25: {} };
+}
+
+const limitKey = (v: number | undefined): string =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? String(Math.round(v)) : UNKNOWN_LIMIT;
+
+/** Most inboxes first, then the higher limit, so the line reads the same every time. */
+export function limitEntries(t: LimitTally | undefined): Array<{ limit: string; inboxes: number }> {
+  return Object.entries(t ?? {})
+    .filter(([, n]) => n > 0)
+    .map(([limit, inboxes]) => ({ limit, inboxes }))
+    .sort((a, b) => b.inboxes - a.inboxes || Number(b.limit) - Number(a.limit));
+}
+
+/**
+ * The limit most inboxes in a category are set to, leaving out stopped ones
+ * (0) and unknown ones: a handful of paused inboxes is not "the limit in use".
+ * Null when nothing in the category is sending.
+ */
+export function usualLimit(t: LimitTally | undefined): number | null {
+  const top = limitEntries(t).find((e) => e.limit !== UNKNOWN_LIMIT && Number(e.limit) > 0);
+  return top ? Number(top.limit) : null;
+}
+
+/** "20 a day on 508 · 0 on 7" — the limits a category is set to, biggest group first. */
+export function limitsInWords(t: LimitTally | undefined): string {
+  const e = limitEntries(t);
+  if (e.length === 0) return "no inboxes";
+  return e
+    .map((x, i) => {
+      const what = x.limit === UNKNOWN_LIMIT ? "not reported" : `${x.limit}${i === 0 ? " a day" : ""}`;
+      return `${what} on ${x.inboxes.toLocaleString("en-US")}`;
+    })
+    .join(" · ");
+}
+
+function addLimits(into: LimitCounts, from: LimitCounts | undefined) {
+  if (!from) return;
+  for (const c of CATEGORIES) {
+    for (const [k, n] of Object.entries(from[c] ?? {})) into[c][k] = (into[c][k] ?? 0) + n;
+  }
+}
+
 export interface WorkspaceCapacity {
   workspaceId: string;
   workspaceName: string;
   /** Inboxes in each category. */
   counts: CategoryCounts;
+  /**
+   * How many inboxes in each category are set to each daily limit in
+   * Plusvibe. Missing on snapshots taken before it was recorded.
+   */
+  limits?: LimitCounts;
   /** Inboxes on a domain that is on neither provider — no capacity given. */
   uncategorized: number;
   /** Every inbox the workspace holds, counted or not. */
@@ -122,6 +186,7 @@ export function capacityOf(
   }
 
   const counts = emptyCounts();
+  const limits = emptyLimits();
   let uncategorized = noDomain;
   for (const list of byDomain.values()) {
     const providers = new Map<string, number>();
@@ -130,11 +195,16 @@ export function capacityOf(
       providers.set(key, (providers.get(key) ?? 0) + 1);
     }
     const category = categoryOf([...providers.entries()], list.length);
-    if (category) counts[category] += list.length;
-    else uncategorized += list.length;
+    if (category) {
+      counts[category] += list.length;
+      for (const i of list) {
+        const k = limitKey(i.dailyLimit);
+        limits[category][k] = (limits[category][k] ?? 0) + 1;
+      }
+    } else uncategorized += list.length;
   }
 
-  return { ...ws, counts, uncategorized, inboxes: inboxes.length, ...capacityFrom(counts) };
+  return { ...ws, counts, limits, uncategorized, inboxes: inboxes.length, ...capacityFrom(counts) };
 }
 
 /** Emails a day from a set of counts, split the way the table reads. */
@@ -161,6 +231,10 @@ export interface CapacityTotals {
   workspaces: number;
   inboxes: number;
   counts: CategoryCounts;
+  /** Inboxes per daily limit set in Plusvibe; empty when no row recorded them. */
+  limits: LimitCounts;
+  /** False when some row predates the limits being recorded. */
+  limitsComplete: boolean;
   uncategorized: number;
   /** Emails a day. */
   google: number;
@@ -170,15 +244,21 @@ export interface CapacityTotals {
 
 export function totalsOf(rows: WorkspaceCapacity[]): CapacityTotals {
   const counts = emptyCounts();
+  const limits = emptyLimits();
+  let limitsComplete = true;
   let inboxes = 0;
   let uncategorized = 0;
   for (const r of rows) {
     for (const c of CATEGORIES) counts[c] += r.counts[c];
+    if (r.limits) addLimits(limits, r.limits);
+    else limitsComplete = false;
     inboxes += r.inboxes;
     uncategorized += r.uncategorized;
   }
   return {
     counts,
+    limits,
+    limitsComplete,
     workspaces: rows.length,
     inboxes,
     uncategorized,
