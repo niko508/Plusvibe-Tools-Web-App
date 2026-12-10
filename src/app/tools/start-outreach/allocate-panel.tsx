@@ -66,7 +66,8 @@ export function AllocatePanel({
 }) {
   // Re-renders when General Settings arrive: the per-inbox rates and the left-out workspaces.
   useGeneralSettings();
-  const [open, setOpen] = useState(false);
+  // Open from the start: the client picker is the thing people come here for.
+  const [open, setOpen] = useState(true);
   const [mode, setMode] = useState<"targets" | "equal">("equal");
   // Equal split: the provider, how many, and the clients in the order ticked.
   const [eqProvider, setEqProvider] = useState<FillProvider>("microsoft");
