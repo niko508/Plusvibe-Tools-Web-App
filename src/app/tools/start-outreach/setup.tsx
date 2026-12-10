@@ -400,6 +400,13 @@ export function OutreachSetup({
             className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
           />
         </div>
+        <p className="text-xs text-muted-foreground" data-split-hint>
+          This sends the whole batch to one client. To share inboxes between several clients at once, use{" "}
+          <a href="#share-between-clients" className="text-accent hover:underline">
+            Share ready inboxes between clients
+          </a>{" "}
+          above the domain list.
+        </p>
       </div>
 
       {/* Step 3 · Signatures */}

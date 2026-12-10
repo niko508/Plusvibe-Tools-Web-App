@@ -84,6 +84,16 @@ export function AllocatePanel({
   const [split, setSplit] = useState<Split | null>(null);
   useEffect(() => setSplit(loadSplit()), []);
 
+  // The link under Step 2 jumps here; arriving by it opens the panel.
+  useEffect(() => {
+    const check = () => {
+      if (window.location.hash === "#share-between-clients") setOpen(true);
+    };
+    check();
+    window.addEventListener("hashchange", check);
+    return () => window.removeEventListener("hashchange", check);
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -215,7 +225,7 @@ export function AllocatePanel({
   }
 
   return (
-    <div className="pv-card space-y-3 p-4 sm:p-5" data-allocate>
+    <div id="share-between-clients" className="scroll-mt-24 pv-card space-y-3 p-4 sm:p-5" data-allocate>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold">Share ready inboxes between clients</h2>
