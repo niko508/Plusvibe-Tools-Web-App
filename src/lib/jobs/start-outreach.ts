@@ -37,6 +37,7 @@ import {
   signatureFieldsUsable,
   trimFields,
   type MovingInbox,
+  type SettingsRow,
 } from "@/lib/start-outreach/plan";
 import type {
   StartOutreachJob,
@@ -489,6 +490,7 @@ async function runJob(id: string) {
           category,
           emails,
           settings: payload.weeks[category]!.week2,
+          from: payload.weeks[category]!.week1,
         })),
       });
       if (booked) {
@@ -832,6 +834,18 @@ function owned(apiKey: string, id: string) {
   const m = meta.get(id);
   if (!rec || !m || m.fingerprint !== fingerprintKey(apiKey)) return null;
   return { rec, m };
+}
+
+/**
+ * Week 1 as a run applied it, per category — what its week 2 switch changes
+ * from. Read by id alone: a switch belongs to the install, not to a key.
+ * Null when the run is no longer kept.
+ */
+export async function week1Of(jobId: string): Promise<Map<string, SettingsRow[]> | null> {
+  await loadOnce();
+  const rec = records.get(jobId);
+  if (!rec) return null;
+  return new Map(rec.categories.map((c) => [c.category, c.week1]));
 }
 
 export async function listJobs(apiKey: string): Promise<StartOutreachJob[]> {

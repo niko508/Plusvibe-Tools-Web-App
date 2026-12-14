@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import {
   ApiClientError,
   cancelOutreachSwitch,
@@ -13,6 +13,7 @@ import type { ScheduledSwitch, SwitchStatus } from "@/lib/jobs/outreach-schedule
 import { CATEGORY_LABELS } from "@/lib/start-outreach/categories";
 import { daysUntil, describeDue } from "@/lib/start-outreach/schedule";
 import { formatNumber } from "@/lib/format";
+import { changeInWords, limitChange, switchChanges } from "@/lib/start-outreach/switch-changes";
 import { EmptyState, Spinner } from "@/components/ui";
 import { AlertIcon, ClockIcon, RefreshIcon } from "@/components/icons";
 
@@ -39,6 +40,8 @@ export function ScheduledPanel({ onCount }: { onCount?: (waiting: number) => voi
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  /** The switch whose every field is shown, from → to. */
+  const [openId, setOpenId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -131,12 +134,13 @@ export function ScheduledPanel({ onCount }: { onCount?: (waiting: number) => voi
         </EmptyState>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-border">
-          <table className="w-full min-w-[720px] text-sm">
+          <table className="w-full min-w-[860px] text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr>
                 <th className="px-3 py-2 text-left font-medium">Workspace</th>
                 <th className="px-3 py-2 text-left font-medium">Switches on</th>
                 <th className="px-3 py-2 text-left font-medium">Kinds of inbox</th>
+                <th className="px-3 py-2 text-left font-medium">Campaign emails a day</th>
                 <th className="px-3 py-2 text-right font-medium">Inboxes</th>
                 <th className="px-3 py-2 text-right font-medium">State</th>
                 <th className="px-3 py-2 text-right font-medium" />
@@ -145,10 +149,13 @@ export function ScheduledPanel({ onCount }: { onCount?: (waiting: number) => voi
             <tbody className="divide-y divide-border">
               {rows.map((r) => {
                 const meta = STATUS_META[r.status];
+                const changes = r.categories.map((c) => ({ c, list: switchChanges(c.fromRows, c.settings) }));
+                const isOpen = openId === r.id;
                 const waiting = r.status === "scheduled";
                 const switched = r.categories.reduce((n, c) => n + (c.updated ?? 0), 0);
                 return (
-                  <tr key={r.id} className="hover:bg-muted/40" data-switch={r.id}>
+                  <Fragment key={r.id}>
+                  <tr className="hover:bg-muted/40" data-switch={r.id}>
                     <td className="px-3 py-2">
                       <div className="truncate font-medium" title={r.workspaceName}>
                         {r.workspaceName}
@@ -182,6 +189,37 @@ export function ScheduledPanel({ onCount }: { onCount?: (waiting: number) => voi
                           </span>
                         ))}
                       </div>
+                    </td>
+                    <td className="px-3 py-2" data-switch-limit>
+                      <div className="space-y-0.5">
+                        {changes.map(({ c, list }) => {
+                          const l = limitChange(list);
+                          return (
+                            <div key={c.category} className="whitespace-nowrap text-xs">
+                              {r.categories.length > 1 && (
+                                <span className="text-muted-foreground">{CATEGORY_LABELS[c.category]}: </span>
+                              )}
+                              {l ? (
+                                <span className={`tabular-nums font-medium ${l.changed ? "" : "text-muted-foreground"}`}>
+                                  {changeInWords(l, true)}
+                                  {!l.changed && " (no change)"}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">not changed</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        className="mt-0.5 text-[11px] text-accent hover:underline"
+                        onClick={() => setOpenId(isOpen ? null : r.id)}
+                        aria-expanded={isOpen}
+                        data-switch-details
+                      >
+                        {isOpen ? "Hide details" : "All settings"}
+                      </button>
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">
                       {formatNumber(r.totalInboxes)}
@@ -232,6 +270,50 @@ export function ScheduledPanel({ onCount }: { onCount?: (waiting: number) => voi
                       </div>
                     </td>
                   </tr>
+                  {isOpen && (
+                    <tr className="bg-muted/30" data-switch-detail-row={r.id}>
+                      <td colSpan={7} className="px-3 py-3">
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {changes.map(({ c, list }) => (
+                            <div key={c.category} className="rounded-lg border border-border bg-background/50 p-2.5">
+                              <div className="mb-1.5 text-xs font-medium">
+                                {CATEGORY_LABELS[c.category]} · {formatNumber(c.emails.length)} inbox
+                                {c.emails.length === 1 ? "" : "es"}
+                              </div>
+                              {list.length === 0 ? (
+                                <p className="text-[11px] text-muted-foreground">Week 2 changes nothing here.</p>
+                              ) : (
+                                <table className="w-full text-[11px]">
+                                  <thead className="text-muted-foreground">
+                                    <tr>
+                                      <th className="py-0.5 text-left font-normal">Setting</th>
+                                      <th className="py-0.5 text-right font-normal">Week 1</th>
+                                      <th className="py-0.5 text-right font-normal">Week 2</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {list.map((f) => (
+                                      <tr key={f.key} className={f.changed ? "" : "text-muted-foreground"}>
+                                        <td className="py-0.5">{f.label}</td>
+                                        <td className="py-0.5 text-right tabular-nums">{f.from ?? "—"}</td>
+                                        <td className={`py-0.5 text-right tabular-nums ${f.changed ? "font-medium" : ""}`}>{f.to}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              )}
+                              {!c.fromRows && (
+                                <p className="mt-1 text-[10px] text-muted-foreground">
+                                  Week 1 is not known for this one: its run is no longer kept.
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>

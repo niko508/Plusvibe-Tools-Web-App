@@ -2,7 +2,7 @@
 // No server-only imports here.
 
 import type { Category } from "@/lib/start-outreach/categories";
-import type { OutreachSettingsInput } from "@/lib/start-outreach/plan";
+import type { OutreachSettingsInput, SettingsRow } from "@/lib/start-outreach/plan";
 
 export type SwitchStatus =
   /** Waiting for its morning. */
@@ -28,6 +28,14 @@ export interface SwitchCategory {
   emails: string[];
   /** What week 2 says for this category, as it was when the batch ran. */
   settings: OutreachSettingsInput;
+  /**
+   * Week 1 as the batch applied it — what the switch changes FROM. Stored on
+   * switches booked since it was recorded; older ones are filled in from their
+   * run when listed (fromRows).
+   */
+  from?: OutreachSettingsInput;
+  /** Week 1 as rows, added when the list is read. Not stored. */
+  fromRows?: SettingsRow[];
   /** Filled in once it has run. */
   updated?: number;
   notFound?: number;

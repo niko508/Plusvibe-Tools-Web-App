@@ -104,7 +104,7 @@ export interface ScheduleInput {
   jobId: string;
   workspaceId: string;
   workspaceName: string;
-  categories: { category: Category; emails: string[]; settings: OutreachSettingsInput }[];
+  categories: { category: Category; emails: string[]; settings: OutreachSettingsInput; from?: OutreachSettingsInput }[];
   /** The clock, so a test can place the switch exactly. */
   now?: number;
 }
@@ -129,7 +129,7 @@ export async function schedule(input: ScheduleInput): Promise<ScheduledSwitch | 
     // `body` always carries the two ramp-up switches, so "changes nothing"
     // means no field of its own was filled in.
     if (parsed.summary.every((r) => r.key.endsWith("RampUp"))) continue;
-    categories.push({ category: c.category, emails, settings: c.settings });
+    categories.push({ category: c.category, emails, settings: c.settings, ...(c.from ? { from: c.from } : {}) });
   }
   if (categories.length === 0) return null;
 
