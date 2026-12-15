@@ -86,7 +86,7 @@ export function findIndustry(list: Industry[], name: string): Industry | undefin
  */
 export function saveIndustry(
   list: Industry[],
-  input: { name: string; segments: string[]; noSegment?: string | null; families?: Record<string, string> },
+  input: { name: string; segments: string[]; noSegment?: string | null; families?: Record<string, string>; previousName?: string | null },
   now: number
 ): { list: Industry[]; saved: Industry | null; problem?: string } {
   const name = tidy(input.name ?? "").slice(0, MAX_NAME);
@@ -94,11 +94,20 @@ export function saveIndustry(
   // Added from the dropdown before any segment is typed: saved with none.
   const segments = cleanSegments(input.segments ?? []);
   const noSegment = input.noSegment ? segments.find((s) => key(s) === key(input.noSegment!)) : undefined;
-  const existing = findIndustry(list, name);
+  // A rename: the industry saved under its old name becomes this one, keeping
+  // what Add More Leads learned for it. A new name another industry already
+  // has is refused rather than merged into it.
+  const renaming = input.previousName ? findIndustry(list, input.previousName) : undefined;
+  const clash = findIndustry(list, name);
+  if (renaming && clash && clash !== renaming) {
+    return { list, saved: null, problem: `There is already an industry called "${clash.name}".` };
+  }
+  const existing = renaming ?? clash;
   // What was learned is kept unless something new is learned: saving the
   // segments from another tab must not forget it.
   const families = cleanFamilies({ ...(existing?.families ?? {}), ...(input.families ?? {}) });
-  const saved: Industry = { name: existing?.name ?? name, segments, ...(noSegment ? { noSegment } : {}), ...(families ? { families } : {}), updatedAt: now };
+  // A rename takes the new spelling; a plain save keeps the one it was saved under.
+  const saved: Industry = { name: renaming ? name : existing?.name ?? name, segments, ...(noSegment ? { noSegment } : {}), ...(families ? { families } : {}), updatedAt: now };
   const rest = list.filter((i) => i !== existing);
   if (!existing && rest.length >= MAX_INDUSTRIES) return { list, saved: null, problem: `There are already ${MAX_INDUSTRIES} industries saved. Remove one first.` };
   return { list: [saved, ...rest], saved };

@@ -28,6 +28,7 @@ import { runNames } from "@/lib/campaign-types/names";
 import { isArchived, matchCompanions, normalizeName } from "@/lib/campaign-types/match";
 import { shouldAutoResume } from "@/lib/campaign-types/resume";
 import { JobCard } from "./job-card";
+import { IndustrySettings } from "./industry-settings";
 import { IndustryPicker } from "./industry-picker";
 import { AddLeadsPanel } from "./add-leads-panel";
 import { findIndustry, matchCampaign, type Industry } from "@/lib/campaign-types/industries";
@@ -106,8 +107,9 @@ export function CampaignTypesTool() {
   const [kinds, setKinds] = useState<CampaignKind[]>(DEFAULT_KINDS);
   const [activate, setActivate] = useState(true);
   /** The tab open. Add more leads runs as a Move leads job on the server. */
-  const [tab, setTab] = useState<CampaignTypesMode | "add">("create");
-  const mode: CampaignTypesMode = tab === "add" ? "move" : tab;
+  const [tab, setTab] = useState<CampaignTypesMode | "add" | "settings">("create");
+  // Settings edits the saved verticals only; the run state behind it stays on Create.
+  const mode: CampaignTypesMode = tab === "add" ? "move" : tab === "settings" ? "create" : tab;
   /**
    * "No segments", per tab: nothing is sorted by segment, and the segment rows
    * and the Industry field are out of the way. Remembered in this browser.
@@ -571,6 +573,7 @@ export function CampaignTypesTool() {
               ["add", "Add more leads"],
               ["move", "Move leads"],
               ["fix", "Fix Allocation"],
+              ["settings", "Settings"],
             ] as const
           ).map(([value, label]) => (
             <button
@@ -586,7 +589,9 @@ export function CampaignTypesTool() {
             </button>
           ))}
           <span className="self-center text-xs text-muted-foreground">
-            {tab === "add"
+            {tab === "settings"
+              ? "Add new verticals and their segments, or change the segments of the ones already saved."
+              : tab === "add"
               ? "A new batch in one campaign: each segment's leads go to the newest campaign named for it, and everything is split across each family's copies. The other families keep the leads they already had."
               : mode === "create"
               ? "Sorts the leads by segment, builds the campaign types for each original, splits the leads into them and tags the pools."
@@ -596,7 +601,9 @@ export function CampaignTypesTool() {
           </span>
         </div>
 
-        {tab === "add" ? (
+        {tab === "settings" ? (
+          <IndustrySettings industries={industries} onIndustries={setIndustries} />
+        ) : tab === "add" ? (
           <AddLeadsPanel
             workspaceId={workspaceId}
             workspaceName={workspaces.find((w) => w._id === workspaceId)?.name ?? ""}

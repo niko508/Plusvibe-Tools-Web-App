@@ -87,5 +87,21 @@ console.log("--- the industry a campaign is named for");
   eq("nothing saved: none", industryForCampaign("🟡 eCommerce (August)", []), null);
 }
 
+
+// --- renaming ----------------------------------------------------------------
+console.log("--- renaming");
+{
+  const base = saveIndustry(saveIndustry([], { name: "Landscaping", segments: ["tree service", "design-build"], families: { "tree service": "Tree" } }, 1).list, { name: "SaaS", segments: ["smb"] }, 2).list;
+  const r = saveIndustry(base, { name: "Landscaping & Lawn", previousName: "landscaping", segments: ["tree service", "maintenance"] }, 3);
+  eq("a rename keeps one industry, under the new name", r.list.map((i) => i.name).sort(), ["Landscaping & Lawn", "SaaS"]);
+  eq("…with the new segments", r.saved.segments, ["tree service", "maintenance"]);
+  eq("…and what Add More Leads learned", r.saved.families, { "tree service": "Tree" });
+  eq("renaming onto another industry's name is refused", saveIndustry(base, { name: "saas", previousName: "Landscaping", segments: [] }, 4).problem, 'There is already an industry called "SaaS".');
+  eq("…and changes nothing", saveIndustry(base, { name: "saas", previousName: "Landscaping", segments: [] }, 4).list, base);
+  eq("a rename that only changes the capitals takes the new spelling", saveIndustry(base, { name: "LANDSCAPING", previousName: "Landscaping", segments: ["x"] }, 5).saved.name, "LANDSCAPING");
+  eq("a plain save keeps the spelling it was saved under", saveIndustry(base, { name: "LANDSCAPING", segments: ["x"] }, 5).saved.name, "Landscaping");
+  eq("an unknown previous name is a new industry", saveIndustry(base, { name: "Roofing", previousName: "Nope", segments: [] }, 6).list.length, 3);
+}
+
 console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);
