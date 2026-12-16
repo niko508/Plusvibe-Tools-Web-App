@@ -887,8 +887,18 @@ async function runBuild(ctx: RunCtx, payload: CampaignTypesStartPayload): Promis
   const byName = buildReuseIndex(workspaceCampaigns);
 
   let failed = false;
+  // Campaigns this run has already built into: one picked as a later source
+  // (a re-run over earlier build output) holds a planned share, not a pile to
+  // re-split — planning it again would rename it and widen its inboxes.
+  const builtInto = new Set<string>();
   for (const src of b.sources) {
     check();
+    if (builtInto.has(src.campaignId)) {
+      src.state = "skipped";
+      pushError(rec, `${src.campaignName}: already filled by this run from another original, so it was left as it is.`);
+      await persist(id);
+      continue;
+    }
     try {
       if (!(await buildSource(ctx, src, { poolIds, byName, workspaceCampaigns, roleSplit: b.roleSplit }))) failed = true;
     } catch (err) {
@@ -897,6 +907,7 @@ async function runBuild(ctx: RunCtx, payload: CampaignTypesStartPayload): Promis
       failed = true;
       pushError(rec, `${src.campaignName}: ${msg(err)}`);
     }
+    for (const c of src.campaigns) if (!c.original && c.campaignId) builtInto.add(c.campaignId);
     rec.updatedAt = Date.now();
     await persist(id);
   }
