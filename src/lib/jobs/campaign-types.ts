@@ -982,6 +982,8 @@ async function buildSource(
         c.campaignId = await duplicateCampaign({ apiKey, workspaceId, sourceCampaignId: src.campaignId, newName: c.name });
         opts.byName.set(normalizeName(c.name), c.campaignId);
       }
+      // Made; it shows as running again only while its leads move.
+      c.state = "pending";
     } catch (err) {
       if (err instanceof AbortedError || m.aborted) throw err;
       c.state = "error";
