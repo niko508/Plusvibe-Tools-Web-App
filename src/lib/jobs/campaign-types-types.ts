@@ -42,7 +42,14 @@ export type CampaignKind = "default" | "optOut" | "signature" | "optOutOnly";
  * given, takes the ones carrying a segment, and moves them into campaigns
  * picked by hand. It builds nothing and launches nothing.
  */
-export type CampaignTypesMode = "create" | "move" | "fix";
+/**
+ * "build" is Create All Campaign Types as it runs now: after the segment sort
+ * each original is split by Owner / Marketing (optionally) and by Google /
+ * Microsoft, and every campaign that comes out is made in Plusvibe as a
+ * NOT EDITED draft holding its leads — no Opt Out or Signature copies, and
+ * nothing launched. See campaign-types/build-plan.ts.
+ */
+export type CampaignTypesMode = "create" | "move" | "fix" | "build";
 
 export type CampaignTypesStatus =
   /** Accepted and waiting its turn — nothing has been created for it yet. */
@@ -308,6 +315,8 @@ export interface CampaignTypesJob {
   sources: SourceRun[];
   /** A "fix" run's own progress. Absent on create and move runs. */
   allocation?: AllocationProgress;
+  /** A "build" run's own progress. Absent on every other run. */
+  build?: BuildProgress;
   /** Every campaign in the workspace launched at the end (Add More Leads, and the workspace flow). */
   workspaceActivation?: AllocActivation[];
   /** The workspace flow: the running campaigns paused before anything else. */
@@ -437,9 +446,56 @@ export interface AllocActivation {
   error?: string;
 }
 
+/** One campaign a build makes out of an original. */
+export interface BuildCampaign {
+  key: string;
+  /** "O", "M", or null without the role split. */
+  role: "O" | "M" | null;
+  pool: "google" | "microsoft" | "mixed";
+  name: string;
+  /** The original itself, renamed — its leads stay where they are. */
+  original?: boolean;
+  campaignId?: string;
+  /** A campaign of this name was already there and was used as-is. */
+  reused?: boolean;
+  planned: number;
+  moved: number;
+  unmoved?: number;
+  /** Inboxes, ESP matching and pool tags set on it. */
+  setup: PhaseState;
+  state: PhaseState;
+  error?: string;
+}
+
+export interface BuildSourceRun {
+  campaignId: string;
+  campaignName: string;
+  state: PhaseState;
+  leads: number;
+  owner: number;
+  marketing: number;
+  google: number;
+  /** Microsoft and every other provider: the 🔵 side. */
+  microsoft: number;
+  /** A role short of the minimum that joined the other. */
+  merged?: { from: "O" | "M"; into: "O" | "M"; leads: number };
+  /** The original was sending, and was paused so a NOT EDITED copy doesn't go out. */
+  paused?: boolean;
+  campaigns: BuildCampaign[];
+}
+
+export interface BuildProgress {
+  roleSplit: boolean;
+  sources: BuildSourceRun[];
+  /** Workspace inboxes given their pool tag, so every campaign has senders. */
+  inboxTags?: { state: PhaseState; tagged: number; untagged: number; error?: string };
+}
+
 export interface CampaignTypesStartPayload {
   /** Defaults to "create". */
   mode?: CampaignTypesMode;
+  /** "build" only: split each original by job_title_category first. */
+  roleSplit?: boolean;
   /** "fix" only: the segment whose leads are moved. */
   segment?: string;
   /** "fix" only: the campaigns they are moved into. */

@@ -28,6 +28,8 @@ export interface Industry {
    * the newest campaign of that name is found for it.
    */
   families?: Record<string, string>;
+  /** Split this vertical's leads by Owner / Marketing (job_title_category). Off for local verticals. */
+  roleSplit?: boolean;
   updatedAt: number;
 }
 
@@ -60,7 +62,7 @@ export function normalizeIndustries(raw: unknown): Industry[] {
     const noSegment = typeof o.noSegment === "string" ? segments.find((s) => key(s) === key(o.noSegment as string)) : undefined;
     const families = cleanFamilies(o.families);
     seen.add(key(name));
-    out.push({ name, segments, ...(noSegment ? { noSegment } : {}), ...(families ? { families } : {}), updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : 0 });
+    out.push({ name, segments, ...(noSegment ? { noSegment } : {}), ...(families ? { families } : {}), ...(o.roleSplit === true ? { roleSplit: true } : {}), updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : 0 });
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_INDUSTRIES);
 }
@@ -86,7 +88,7 @@ export function findIndustry(list: Industry[], name: string): Industry | undefin
  */
 export function saveIndustry(
   list: Industry[],
-  input: { name: string; segments: string[]; noSegment?: string | null; families?: Record<string, string>; previousName?: string | null },
+  input: { name: string; segments: string[]; noSegment?: string | null; families?: Record<string, string>; previousName?: string | null; roleSplit?: boolean | null },
   now: number
 ): { list: Industry[]; saved: Industry | null; problem?: string } {
   const name = tidy(input.name ?? "").slice(0, MAX_NAME);
@@ -107,7 +109,9 @@ export function saveIndustry(
   // segments from another tab must not forget it.
   const families = cleanFamilies({ ...(existing?.families ?? {}), ...(input.families ?? {}) });
   // A rename takes the new spelling; a plain save keeps the one it was saved under.
-  const saved: Industry = { name: renaming ? name : existing?.name ?? name, segments, ...(noSegment ? { noSegment } : {}), ...(families ? { families } : {}), updatedAt: now };
+  // Left out of a save, the role split keeps what it was.
+  const roleSplit = typeof input.roleSplit === "boolean" ? input.roleSplit : existing?.roleSplit === true;
+  const saved: Industry = { name: renaming ? name : existing?.name ?? name, segments, ...(noSegment ? { noSegment } : {}), ...(families ? { families } : {}), ...(roleSplit ? { roleSplit: true } : {}), updatedAt: now };
   const rest = list.filter((i) => i !== existing);
   if (!existing && rest.length >= MAX_INDUSTRIES) return { list, saved: null, problem: `There are already ${MAX_INDUSTRIES} industries saved. Remove one first.` };
   return { list: [saved, ...rest], saved };

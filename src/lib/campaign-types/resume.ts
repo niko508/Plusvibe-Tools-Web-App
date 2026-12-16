@@ -102,6 +102,9 @@ export function resumePayload(job: CampaignTypesJob): CampaignTypesStartPayload 
   const workspaceId = job.request?.workspaceId ?? job.workspaceId;
   if (!workspaceId) return null;
   const base = job.request;
+  // A build is not continued: re-planned from a half-split original it would
+  // come out different. It is started again from the page instead.
+  if (mode === "build") return null;
 
   if (mode === "fix") {
     const alloc = job.allocation;
@@ -182,6 +185,9 @@ function namesFor(sourceName: string): RoleNames {
  */
 export function shouldAutoResume(job: CampaignTypesJob, now: number, others: CampaignTypesJob[] = []): boolean {
   if (job.status !== "interrupted" || job.resumedAs) return false;
+  // A build re-planned from what is left in a half-split original would come
+  // out different from the first plan, so it is never picked up on its own.
+  if (job.mode === "build") return false;
   const at = job.interruptedAt ?? job.updatedAt;
   if (now - at > AUTO_RESUME_WINDOW_MS) return false;
   return supersededBy(job, others) === null;
@@ -192,6 +198,7 @@ function campaignsRead(job: CampaignTypesJob): Set<string> {
   const ids = new Set<string>();
   for (const s of job.sources ?? []) ids.add(s.campaignId);
   for (const s of job.allocation?.sources ?? []) ids.add(s.campaignId);
+  for (const s of job.build?.sources ?? []) ids.add(s.campaignId);
   return ids;
 }
 

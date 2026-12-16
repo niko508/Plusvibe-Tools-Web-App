@@ -24,10 +24,11 @@ interface Draft {
   name: string;
   segments: string[];
   noSegment: string;
+  roleSplit: boolean;
 }
 
-const draftOf = (i: Industry): Draft => ({ original: i.name, name: i.name, segments: [...i.segments], noSegment: i.noSegment ?? "" });
-const NEW: Draft = { original: null, name: "", segments: ["", "", ""], noSegment: "" };
+const draftOf = (i: Industry): Draft => ({ original: i.name, name: i.name, segments: [...i.segments], noSegment: i.noSegment ?? "", roleSplit: i.roleSplit === true });
+const NEW: Draft = { original: null, name: "", segments: ["", "", ""], noSegment: "", roleSplit: true };
 
 export function IndustrySettings({
   industries,
@@ -81,6 +82,7 @@ export function IndustrySettings({
         segments,
         noSegment: segments.some((s) => key(s) === key(draft.noSegment)) ? draft.noSegment : null,
         previousName: draft.original,
+        roleSplit: draft.roleSplit,
       });
       onIndustries(r.industries);
       setSavedNote(`Saved "${r.saved.name}" with ${formatNumber(r.saved.segments.length)} segment${r.saved.segments.length === 1 ? "" : "s"}.`);
@@ -239,6 +241,16 @@ export function IndustrySettings({
             </select>
           </div>
 
+          <label className="flex items-start gap-2 text-sm" data-industry-rolesplit>
+            <input type="checkbox" className="mt-1 accent-accent" checked={draft.roleSplit} onChange={(e) => setDraft({ ...draft, roleSplit: e.target.checked })} />
+            <span>
+              Split by Owner / Marketing
+              <span className="block text-[11px] text-muted-foreground">
+                Separate (O) and (M) campaigns by the leads&apos; job_title_category. Leave off for verticals that aren&apos;t split, such as local ones.
+              </span>
+            </span>
+          </label>
+
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="pv-btn-primary disabled:opacity-50" disabled={!canSave} onClick={() => void save()} data-industry-save>
               {saving ? <Spinner /> : <CheckIcon size={16} />}
@@ -283,6 +295,7 @@ export function IndustrySettings({
             <tr>
               <th className="px-3 py-2 text-left font-medium">Vertical</th>
               <th className="px-3 py-2 text-left font-medium">Segments</th>
+              <th className="px-3 py-2 text-left font-medium">Owner / Marketing</th>
               <th className="px-3 py-2 text-left font-medium">No segment goes to</th>
               <th className="px-3 py-2 text-right font-medium" />
             </tr>
@@ -290,7 +303,7 @@ export function IndustrySettings({
           <tbody className="divide-y divide-border">
             {sorted.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-3 py-6 text-center text-sm text-muted-foreground">
+                <td colSpan={5} className="px-3 py-6 text-center text-sm text-muted-foreground">
                   {industries.length === 0 ? "No verticals saved yet. Add the first one." : "No vertical matches the filter."}
                 </td>
               </tr>
@@ -315,6 +328,7 @@ export function IndustrySettings({
                       </div>
                     )}
                   </td>
+                  <td className="px-3 py-2 text-xs">{i.roleSplit ? "Split" : <span className="text-muted-foreground">Not split</span>}</td>
                   <td className="px-3 py-2 text-xs text-muted-foreground">{i.noSegment ?? "stay where they are"}</td>
                   <td className="whitespace-nowrap px-3 py-2 text-right">
                     <button type="button" className="pv-btn-ghost text-xs" onClick={() => open(draftOf(i))} disabled={saving} data-industry-edit>

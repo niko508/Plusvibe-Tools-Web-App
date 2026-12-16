@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { AllocActivation, CampaignTypesJob, CampaignTypesStatus, PhaseState, SourceRun } from "@/lib/jobs/campaign-types-types";
+import type { AllocActivation, BuildSourceRun, CampaignTypesJob, CampaignTypesStatus, PhaseState, SourceRun } from "@/lib/jobs/campaign-types-types";
 import { JOB_PHASE_ORDER, PHASE_ORDER, jobPhaseLabel, phaseLabel } from "@/lib/jobs/campaign-types-types";
 import { describeKinds } from "@/lib/campaign-types/kinds";
 import { describeRule } from "@/lib/campaign-types/segments";
@@ -52,6 +52,9 @@ export function JobCard({
   const phaseStates = job.phaseStates ?? { segmenting: "pending", building: "pending", tagging: "pending" };
 
   const sourcesDone = sources.filter((s) => s.state === "done" || s.state === "error").length;
+  // A build keeps its originals and campaigns in its own section.
+  const buildSources = job.build?.sources ?? [];
+  const builtCampaigns = buildSources.flatMap((s) => s.campaigns ?? []);
 
   // A finished run folds to one line, so the list stays short. A run still
   // going, waiting, or cut off with something to do opens by itself; one that
@@ -61,8 +64,9 @@ export function JobCard({
   const canFold = !running && !queued;
   const summary = [
     sources.length > 0 ? `${formatNumber(sources.length)} original${sources.length === 1 ? "" : "s"}` : null,
+    buildSources.length > 0 ? `${formatNumber(buildSources.length)} original${buildSources.length === 1 ? "" : "s"}` : null,
     (() => {
-      const made = sources.reduce((n, s) => n + (s.created ?? []).length, 0);
+      const made = sources.reduce((n, s) => n + (s.created ?? []).length, 0) + builtCampaigns.filter((c) => c.campaignId).length;
       return made > 0 ? `${formatNumber(made)} campaign${made === 1 ? "" : "s"}` : null;
     })(),
     segmenting.moved > 0 ? `${formatNumber(segmenting.moved)} leads sorted` : null,
@@ -154,8 +158,14 @@ export function JobCard({
                 state === "running" && segmenting.plannedTotal > 0
                   ? `${formatNumber(segmenting.processed)} / ${formatNumber(segmenting.plannedTotal)} leads`
                   : segmentSummary(segmenting);
+            } else if (phase === "building" && job.mode === "build") {
+              const done = buildSources.filter((s) => s.state === "done" || s.state === "error" || s.state === "skipped").length;
+              summary = `${done} / ${buildSources.length} original${buildSources.length === 1 ? "" : "s"} · ${formatNumber(builtCampaigns.filter((c) => c.campaignId).length)} campaigns`;
             } else if (phase === "building") {
               summary = `${sourcesDone} / ${sources.length} original${sources.length === 1 ? "" : "s"}`;
+            } else if (job.mode === "build") {
+              const set = builtCampaigns.filter((c) => c.setup === "done").length;
+              summary = `${set} / ${builtCampaigns.length} given inboxes, ESP matching and pool tags${tagging.tagsCreated?.length ? ` · created ${tagging.tagsCreated.join(", ")}` : ""}`;
             } else {
               const done = tagTargets.filter((t) => t.state === "done").length;
               const removed = tagTargets.filter((t) => t.removed).length;
@@ -191,7 +201,19 @@ export function JobCard({
                     ))}
                   </div>
                 )}
-                {phase === "building" && state !== "pending" && (
+                {phase === "building" && state !== "pending" && job.mode === "build" && (
+                  <div className="mt-2 space-y-2">
+                    {job.build?.inboxTags && job.build.inboxTags.tagged > 0 && (
+                      <p className="text-[11px] text-muted-foreground">
+                        {formatNumber(job.build.inboxTags.tagged)} inbox{job.build.inboxTags.tagged === 1 ? "" : "es"} given their pool tag first, so every campaign has senders.
+                      </p>
+                    )}
+                    {buildSources.map((s) => (
+                      <BuildBlock key={s.campaignId} source={s} roleSplit={job.build?.roleSplit === true} />
+                    ))}
+                  </div>
+                )}
+                {phase === "building" && state !== "pending" && job.mode !== "build" && (
                   <div className="mt-2 space-y-2">
                     {sources.map((s) => (
                       <SourceBlock key={s.campaignId || s.campaignName} source={s} mode={job.mode} running={running} />
@@ -298,7 +320,7 @@ export function JobCard({
       {open && (
         <div className="mt-3 space-y-3 rounded-xl border border-border p-3 text-xs">
           <Detail label="Workspace" value={job.workspaceName || "—"} />
-          <Detail label="Campaign types" value={describeKinds(job.kinds ?? []) || "—"} />
+          <Detail label="Campaign types" value={job.mode === "build" ? `${job.build?.roleSplit ? "Owner / Marketing, " : ""}Google / Microsoft — NOT EDITED drafts` : describeKinds(job.kinds ?? []) || "—"} />
           {rules.length > 0 && (
             <Detail
               label="Segments"
@@ -662,6 +684,51 @@ function relativeTime(ts: number): string {
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
+}
+
+const POOL_MARK: Record<string, string> = { google: "🟡", microsoft: "🔵", mixed: "🟡🔵" };
+
+/** One original in a build: how its leads split, and the campaigns it became. */
+function BuildBlock({ source, roleSplit }: { source: BuildSourceRun; roleSplit: boolean }) {
+  const r = source.merged;
+  return (
+    <div className="rounded-xl border border-border p-3" data-build-source={source.campaignId}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <span className="flex min-w-0 items-center gap-2 text-xs font-medium">
+          <StateIcon state={source.state} />
+          <span className="truncate">{source.campaignName}</span>
+        </span>
+        <span className="text-[11px] tabular-nums text-muted-foreground">
+          {formatNumber(source.leads)} leads
+          {roleSplit ? ` · ${formatNumber(source.owner)} Owner · ${formatNumber(source.marketing)} Marketing` : ""} · {formatNumber(source.google)} Google ·{" "}
+          {formatNumber(source.microsoft)} Microsoft & other
+        </span>
+      </div>
+      {r && (
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {formatNumber(r.leads)} {r.from === "M" ? "Marketing" : "Owner"} lead{r.leads === 1 ? "" : "s"} — under the minimum — joined the{" "}
+          {r.into === "M" ? "Marketing" : "Owner"} campaign.
+        </p>
+      )}
+      {source.paused && <p className="mt-1 text-[11px] text-muted-foreground">The original was running and was paused, so its old copy doesn&apos;t go out.</p>}
+      <div className="mt-2 space-y-1">
+        {(source.campaigns ?? []).map((c) => (
+          <div key={c.key} className="flex flex-col gap-0.5 rounded-lg border border-border/70 px-2.5 py-1.5 sm:flex-row sm:items-center sm:justify-between" data-build-campaign={c.key}>
+            <span className="flex min-w-0 items-center gap-1.5 text-xs">
+              <StateIcon state={c.state} />
+              <span className="truncate font-mono">{c.name}</span>
+            </span>
+            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+              {c.original ? "the original, renamed" : c.reused ? "existed — reused" : "created"} ·{" "}
+              {c.original ? `${formatNumber(c.planned)} leads stay in it` : `${formatNumber(c.moved)} / ${formatNumber(c.planned)} leads`}
+              {c.unmoved ? ` · ${formatNumber(c.unmoved)} stayed` : ""} · {POOL_MARK[c.pool]} inboxes
+              {c.setup === "error" ? " · setup failed" : ""}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function StateIcon({ state }: { state: PhaseState }) {

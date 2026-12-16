@@ -34,7 +34,7 @@ import { AddLeadsPanel } from "./add-leads-panel";
 import { findIndustry, matchCampaign, type Industry } from "@/lib/campaign-types/industries";
 import { POOL_TAGS } from "@/lib/campaign-types/pools";
 import { useGeneralSettings } from "@/lib/general-settings/use-general-settings";
-import { WorkspaceFlowNote } from "./workspace-flow-note";
+import { BuildRules } from "./build-rules";
 
 const POLL_MS = 2000;
 const JOBS_OPEN_KEY = "pv_ct_jobs_open";
@@ -106,6 +106,8 @@ export function CampaignTypesTool() {
   const [emptyTo, setEmptyTo] = useState("");
   const [kinds, setKinds] = useState<CampaignKind[]>(DEFAULT_KINDS);
   const [activate, setActivate] = useState(true);
+  /** Create: split each original by job_title_category. Follows the vertical picked. */
+  const [roleSplit, setRoleSplit] = useState(true);
   /** The tab open. Add more leads runs as a Move leads job on the server. */
   const [tab, setTab] = useState<CampaignTypesMode | "add" | "settings">("create");
   // Settings edits the saved verticals only; the run state behind it stays on Create.
@@ -321,6 +323,7 @@ export function CampaignTypesTool() {
   function pickIndustry(i: Industry) {
     pickedRef.current = i;
     setIndustry(i.name);
+    setRoleSplit(i.roleSplit === true);
     // One added but never run has no segments yet: the rows are left as typed.
     if (i.segments.length === 0) return;
     setRows(fitRows(rowsFor(i, sources), sources.length));
@@ -339,7 +342,7 @@ export function CampaignTypesTool() {
     if (!name.trim() || (!allowEmpty && typedSegments.length === 0)) return;
     setIndustrySaving(true);
     try {
-      const r = await saveIndustry({ name, segments: typedSegments, noSegment: noSegmentOf() });
+      const r = await saveIndustry({ name, segments: typedSegments, noSegment: noSegmentOf(), ...(mode === "create" ? { roleSplit } : {}) });
       setIndustries(r.industries);
       pickedRef.current = r.saved;
       setIndustry(r.saved.name);
@@ -459,10 +462,10 @@ export function CampaignTypesTool() {
   );
   const canStart =
     sources.length > 0 &&
-    (mode === "fix" || kinds.length > 0) &&
+    (mode === "fix" || mode === "create" || kinds.length > 0) &&
     (mode !== "fix" || fixProblems.length === 0) &&
     ruleProblems.length === 0 &&
-    (mode === "fix" || !nameClash) &&
+    (mode !== "move" || !nameClash) &&
     !pendingClash &&
     !starting &&
     // A move needs somewhere to move to, but not every copy: the campaigns
@@ -495,19 +498,20 @@ export function CampaignTypesTool() {
     setError(null);
     try {
       await startCampaignTypes({
-        mode,
+        // Create builds the Owner / Marketing and Google / Microsoft campaigns as NOT EDITED drafts.
+        mode: mode === "create" ? "build" : mode,
+        ...(mode === "create" ? { roleSplit } : {}),
         workspaceId: workspaceId!,
         workspaceName: workspaces.find((w) => w._id === workspaceId)?.name ?? "",
         sources: previews.map((p) => ({ campaignId: p.source.id, campaignName: p.source.name, names: p.names as RoleNames })),
-        kinds: mode === "fix" ? [] : kinds,
+        kinds: mode === "move" ? kinds : [],
         rules: mode === "fix" ? [] : rules,
         segment: mode === "fix" ? fixSegment.trim() : undefined,
         destinations:
           mode === "fix"
             ? destinations.destinations.map((d) => ({ campaignId: d.campaignId, campaignName: d.campaignName }))
             : undefined,
-        activate: mode === "create" && activate,
-        ...(mode === "create" && activate ? { workspaceFlow: true } : {}),
+        activate: false,
       });
       // The segments this run used are what the industry starts from next time.
       if (mode !== "fix" && !noSegments) void rememberIndustry(true);
@@ -594,7 +598,7 @@ export function CampaignTypesTool() {
               : tab === "add"
               ? "A new batch in one campaign: each segment's leads go to the newest campaign named for it, and everything is split across each family's copies. The other families keep the leads they already had."
               : mode === "create"
-              ? "Sorts the leads by segment, builds the campaign types for each original, splits the leads into them and tags the pools."
+              ? "Sorts the leads by segment, then by Owner / Marketing and Google / Microsoft, and creates every campaign as a NOT EDITED draft holding its leads — ready for the copy to be written."
               : mode === "move"
                 ? "The copies already exist: this sorts by segment, splits each original's not-contacted leads into them and tags the pools."
                 : "Puts leads where they should have gone: takes everything carrying one segment out of the campaigns you name and splits it into the ones you pick. Builds nothing; at the end, every campaign on both sides is checked and launched if it is not already active."}
@@ -907,12 +911,15 @@ export function CampaignTypesTool() {
         </div>
         )}
 
+        {/* Create: what each original becomes */}
+        {mode === "create" && <BuildRules roleSplit={roleSplit} onRoleSplit={setRoleSplit} sources={sources} />}
+
         {/* Campaign types */}
-        {mode !== "fix" && (
+        {mode === "move" && (
         <div data-kinds>
           <div className="mb-1.5 text-xs font-medium text-muted-foreground">Campaign types</div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {KIND_ORDER.filter((k) => mode === "create" || k !== "optOutOnly").map((k) => {
+            {KIND_ORDER.filter((k) => (mode as string) === "create" || k !== "optOutOnly").map((k) => {
               const on = kinds.includes(k);
               return (
                 <label
@@ -952,10 +959,10 @@ export function CampaignTypesTool() {
         )}
 
         {/* Preview */}
-        {mode !== "fix" && sources.length > 0 && roles.length > 0 && (
+        {mode === "move" && sources.length > 0 && roles.length > 0 && (
           <div className="rounded-xl border border-border p-3 sm:p-4" data-preview>
             <h3 className="mb-1 text-sm font-medium">
-              {mode === "create"
+              {(mode as string) === "create"
                 ? converting
                   ? `${sources.length === 1 ? "The original is" : `${sources.length} originals are`} turned into Opt Out, and ${formatNumber(toCreate)} ${kinds.includes("signature") ? "" : "🔵 "}cop${toCreate === 1 ? "y is" : "ies are"} created`
                   : `${formatNumber(toCreate)} campaign${toCreate === 1 ? "" : "s"} will be created from ${sources.length === 1 ? "this original" : `${sources.length} originals`}`
@@ -964,7 +971,7 @@ export function CampaignTypesTool() {
                   : `Leads go to the ${formatNumber(foundCount)} cop${foundCount === 1 ? "y" : "ies"} that ${foundCount === 1 ? "is" : "are"} there`}
             </h3>
             <p className="mb-3 text-xs text-muted-foreground">
-              {mode === "create"
+              {(mode as string) === "create"
                 ? "Duplicated with their sub-sequences. Leads aren't copied — they're split deliberately afterwards. Google leads stay in the plain campaigns; Microsoft and other-ESP leads go to the 🔵 ones."
                 : "Found by name in this workspace. Archived campaigns don't count — an active, paused or completed one all take leads. Nothing is created, no copy is changed and nothing is launched."}
             </p>
@@ -973,7 +980,7 @@ export function CampaignTypesTool() {
                 <div key={p.source.id} data-preview-source={p.source.id}>
                   <div className="mb-1 truncate text-xs font-medium">{p.source.name}</div>
                   <div className="space-y-1.5">
-                    {mode === "create" && p.renameTo && (
+                    {(mode as string) === "create" && p.renameTo && (
                       <div className="flex flex-col gap-1 rounded-lg border border-border/70 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between" data-convert-row={p.source.id}>
                         <div className="min-w-0">
                           <div className="truncate font-mono text-xs">{p.renameTo}</div>
@@ -986,7 +993,7 @@ export function CampaignTypesTool() {
                         </span>
                       </div>
                     )}
-                    {mode === "create"
+                    {(mode as string) === "create"
                       ? p.rows.map((r) => (
                           <div key={r.role} className="flex flex-col gap-1 rounded-lg border border-border/70 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0">
@@ -1013,7 +1020,7 @@ export function CampaignTypesTool() {
                 </div>
               ))}
             </div>
-            {mode === "create" && reusedCount > 0 && (
+            {(mode as string) === "create" && reusedCount > 0 && (
               <p className="mt-3 text-xs text-muted-foreground">
                 {reusedCount === 1 ? "A campaign" : `${reusedCount} campaigns`} with {reusedCount === 1 ? "this name" : "these names"} already exist
                 {reusedCount === 1 ? "s" : ""}, so {reusedCount === 1 ? "it" : "they"} will be used as-is rather than duplicated again. That&apos;s what makes
@@ -1030,7 +1037,7 @@ export function CampaignTypesTool() {
               At the end every plain campaign is tagged <span className="font-mono">{POOL_TAGS.google.name}</span> and every 🔵 one{" "}
               <span className="font-mono">{POOL_TAGS.microsoft.name}</span>.
             </p>
-            {mode === "create" && (
+            {(mode as string) === "create" && (
               <label className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
                 <input type="checkbox" className="mt-0.5" checked={activate} onChange={(e) => setActivate(e.target.checked)} />
                 <span>
@@ -1065,7 +1072,7 @@ export function CampaignTypesTool() {
             </span>
           ) : null}
         </div>
-        {mode === "create" && activate && <WorkspaceFlowNote />}
+
         </>
         )}
       </div>

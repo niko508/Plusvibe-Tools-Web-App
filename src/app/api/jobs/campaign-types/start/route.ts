@@ -42,8 +42,10 @@ export async function POST(request: Request) {
 
     // A fix run builds nothing, so it has no types to pick.
     const isFix = body.mode === "fix";
-    const kinds = normalizeKinds(body.kinds);
-    if (!isFix && kinds.length === 0) return bad("Pick at least one campaign type.");
+    // A build makes its campaigns from the leads, not from campaign types.
+    const isBuild = body.mode === "build";
+    const kinds = isBuild ? [] : normalizeKinds(body.kinds);
+    if (!isFix && !isBuild && kinds.length === 0) return bad("Pick at least one campaign type.");
     const roles = rolesFor(kinds);
 
     // --- the originals --------------------------------------------------------
@@ -77,7 +79,7 @@ export async function POST(request: Request) {
     // campaigns picked by hand. Nothing is derived from a name, nothing is
     // built, nothing is launched — so none of the checks below apply, and a
     // copy is a perfectly good source.
-    const mode = body.mode === "move" ? "move" : isFix ? "fix" : "create";
+    const mode = body.mode === "move" ? "move" : isFix ? "fix" : isBuild ? "build" : "create";
     if (mode === "fix") {
       const segment = String(body.segment ?? "").trim();
       if (!segment) return bad("Type the segment whose leads should move.");
@@ -147,10 +149,10 @@ export async function POST(request: Request) {
       sources,
       kinds,
       rules,
-      activate: body.activate !== false,
+      ...(mode === "build" ? { roleSplit: body.roleSplit === true, activate: false } : { activate: body.activate !== false }),
       ...(mode === "move" && body.onlyExisting === true ? { onlyExisting: true } : {}),
       ...(mode === "move" && body.activateWorkspace === true ? { activateWorkspace: true } : {}),
-      ...(body.workspaceFlow === true ? { workspaceFlow: true } : {}),
+      ...(body.workspaceFlow === true && mode !== "build" ? { workspaceFlow: true } : {}),
     });
 
     return NextResponse.json({ jobId });

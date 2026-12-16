@@ -23,11 +23,18 @@ import { classifyDestinations, planAllocation, type AllocDestination, type Alloc
 import { resumePayload, shouldAutoResume, supersededBy } from "@/lib/campaign-types/resume";
 import { describeUnmapped, planSegmentMoves, segmentKey, segmentOf, type SegmentRule } from "@/lib/campaign-types/segments";
 import { assignCampaignTag, readCampaignTags, resolvePoolTags, unassignCampaignTag } from "@/lib/campaign-types/tag-campaigns";
+import { baseName, planBuild, poolsOf, roleFieldOf, roleOf } from "@/lib/campaign-types/build-plan";
+import { ACCOUNTS_MAX_PAGES, ACCOUNTS_PAGE, assignTag, readInboxPage, unassignTag } from "@/lib/inbox-tags/api";
+import type { InboxLite } from "@/lib/inbox-tags/plan";
+import { planPools } from "@/lib/tags/pool-tags";
+import { plusvibePatch } from "@/lib/plusvibe-server";
+import { acquireSlot } from "@/lib/jobs/rate-limit";
 import type { CampaignSummary } from "@/lib/plusvibe-types";
 import type {
   ActivationTarget,
   AllocActivation,
   AllocationProgress,
+  BuildSourceRun,
   CampaignRole,
   CampaignTypesJob,
   CampaignTypesMode,
@@ -511,7 +518,7 @@ export async function createJob(apiKey: string, payload: CampaignTypesStartPaylo
     const other = records.get(otherId);
     if (!other) continue;
     if (other.status !== "queued" && other.status !== "running") continue;
-    const clash = other.sources.find((s) => wanted.has(s.campaignId));
+    const clash = [...other.sources, ...(other.build?.sources ?? [])].find((s) => wanted.has(s.campaignId));
     if (!clash) continue;
     throw new QueueRejectedError(
       other.status === "running"
@@ -541,7 +548,7 @@ export async function createJob(apiKey: string, payload: CampaignTypesStartPaylo
 /** A fresh record for a run of `payload`, queued, with what it carries from an earlier run filled in. */
 function buildRecord(id: string, payload: CampaignTypesStartPayload, now: number): CampaignTypesJob {
   const mode: CampaignTypesMode =
-    payload.mode === "move" ? "move" : payload.mode === "fix" ? "fix" : "create";
+    payload.mode === "move" ? "move" : payload.mode === "fix" ? "fix" : payload.mode === "build" ? "build" : "create";
   const activate = mode === "create" && payload.activate !== false;
   const roles = rolesFor(payload.kinds);
 
@@ -574,7 +581,8 @@ function buildRecord(id: string, payload: CampaignTypesStartPayload, now: number
       processed: 0,
       moved: 0,
     },
-    sources: payload.sources.map((s) => {
+    // A build keeps its originals in its own progress: none of a SourceRun's phases apply.
+    sources: mode === "build" ? [] : payload.sources.map((s) => {
       const run = newSourceRun(s, roles, mode === "create" ? "create" : "move", activate, mode === "create" && convertsOriginal(payload.kinds));
       const carried = payload.carry?.[s.campaignId] ?? {};
       for (const t of run.moving.targets) if ((carried[t.role] ?? 0) > 0) t.carried = carried[t.role];
@@ -609,6 +617,24 @@ function buildRecord(id: string, payload: CampaignTypesStartPayload, now: number
             stranded: 0,
             moved: 0,
             state: "pending" as const,
+          },
+        }
+      : {}),
+    ...(mode === "build"
+      ? {
+          build: {
+            roleSplit: payload.roleSplit === true,
+            sources: payload.sources.map((s) => ({
+              campaignId: s.campaignId,
+              campaignName: s.campaignName,
+              state: "pending" as const,
+              leads: 0,
+              owner: 0,
+              marketing: 0,
+              google: 0,
+              microsoft: 0,
+              campaigns: [],
+            })),
           },
         }
       : {}),
@@ -766,6 +792,287 @@ function describeReasons(reasons: Record<string, number>): string {
 
 function countReasons(list: UnmovedLead[], into: Record<string, number>) {
   for (const u of list) into[u.reason] = (into[u.reason] ?? 0) + 1;
+}
+
+// --- Build: Owner / Marketing, Google / Microsoft, NOT EDITED drafts ----------
+//
+// After the segment sort, every original is read and its leads planned into
+// campaigns (campaign-types/build-plan.ts). The original becomes the biggest
+// of them — renamed, its leads staying put — and the rest are duplicated
+// from it, so every campaign starts with its settings and sequence. Each one
+// then gets its senders (the pool tag(s) as sending accounts), ESP matching
+// on and its pool tag(s); the leads move; nothing is launched.
+
+/** Every inbox in the workspace carries its provider's pool tag, so a campaign sending from that tag has senders. */
+async function tagWorkspaceInboxes(ctx: RunCtx, poolIds: Record<"google" | "microsoft", string>) {
+  const { rec, apiKey, workspaceId, check, id } = ctx;
+  const b = rec.build!;
+  b.inboxTags = { state: "running", tagged: 0, untagged: 0 };
+  await persist(id);
+  try {
+    const inboxes: InboxLite[] = [];
+    for (let page = 0; page < ACCOUNTS_MAX_PAGES; page++) {
+      check();
+      const batch = await readInboxPage(apiKey, workspaceId, page * ACCOUNTS_PAGE, ACCOUNTS_PAGE);
+      inboxes.push(...batch);
+      if (batch.length < ACCOUNTS_PAGE) break;
+    }
+    const plan = planPools(inboxes, [
+      { name: POOL_TAGS.google.name, id: poolIds.google },
+      { name: POOL_TAGS.microsoft.name, id: poolIds.microsoft },
+    ]);
+    for (const [tagId, ids] of plan.removals) {
+      for (let i = 0; i < ids.length; i += 100) {
+        check();
+        await unassignTag(apiKey, workspaceId, ids.slice(i, i + 100), tagId);
+      }
+    }
+    for (const [tagId, ids] of plan.assignments) {
+      for (let i = 0; i < ids.length; i += 100) {
+        check();
+        await assignTag(apiKey, workspaceId, ids.slice(i, i + 100), tagId);
+        b.inboxTags.tagged += Math.min(100, ids.length - i);
+      }
+    }
+    b.inboxTags.untagged = plan.counts.noPool;
+    b.inboxTags.state = "done";
+  } catch (err) {
+    if (err instanceof AbortedError || ctx.m.aborted) throw err;
+    b.inboxTags.state = "error";
+    b.inboxTags.error = msg(err);
+    pushError(rec, `Could not check the inboxes' pool tags: ${msg(err)}. The campaigns send from the inboxes tagged ${POOL_TAGS.google.name} / ${POOL_TAGS.microsoft.name}; check those tags are on them.`);
+  }
+  await persist(id);
+}
+
+async function runBuild(ctx: RunCtx, payload: CampaignTypesStartPayload): Promise<boolean> {
+  const { rec, m, apiKey, workspaceId, check, id } = ctx;
+  const b = rec.build!;
+
+  if (payload.rules.length > 0) {
+    await runSegmenting(ctx, payload.rules, b.sources);
+    check();
+  }
+
+  rec.phase = "building";
+  rec.phaseStates.building = "running";
+  await persist(id);
+
+  // The pool tags first: every campaign is sent from them, and tagged with them.
+  let poolIds: Record<"google" | "microsoft", string>;
+  try {
+    check();
+    const r = await resolvePoolTags(apiKey, workspaceId);
+    poolIds = r.ids;
+    rec.tagging.tagsCreated = r.created;
+  } catch (err) {
+    if (err instanceof AbortedError || m.aborted) throw err;
+    pushError(rec, `Could not find or create the pool tags (${POOL_TAGS.google.name} / ${POOL_TAGS.microsoft.name}): ${msg(err)}. Nothing was built; no leads moved.`);
+    rec.phaseStates.building = "error";
+    for (const s of b.sources) s.state = "error";
+    return true;
+  }
+  await tagWorkspaceInboxes(ctx, poolIds);
+
+  let workspaceCampaigns: CampaignSummary[] = [];
+  try {
+    check();
+    workspaceCampaigns = await listCampaigns(apiKey, workspaceId, { campaignType: "all" });
+  } catch (err) {
+    if (err instanceof AbortedError || m.aborted) throw err;
+    pushError(rec, `Could not list the workspace's campaigns: ${msg(err)}. Nothing was built; no leads moved.`);
+    rec.phaseStates.building = "error";
+    return true;
+  }
+  const byName = buildReuseIndex(workspaceCampaigns);
+
+  let failed = false;
+  for (const src of b.sources) {
+    check();
+    try {
+      if (!(await buildSource(ctx, src, { poolIds, byName, workspaceCampaigns, roleSplit: b.roleSplit }))) failed = true;
+    } catch (err) {
+      if (err instanceof AbortedError || m.aborted) throw err;
+      src.state = "error";
+      failed = true;
+      pushError(rec, `${src.campaignName}: ${msg(err)}`);
+    }
+    rec.updatedAt = Date.now();
+    await persist(id);
+  }
+  rec.phaseStates.building = failed ? "error" : "done";
+  // Tagging happens per campaign as it is set up; the phase only reports it.
+  const tagStates = b.sources.flatMap((s) => s.campaigns.map((c) => c.setup));
+  rec.phaseStates.tagging = tagStates.length === 0 ? "skipped" : tagStates.includes("error") ? "error" : "done";
+  await persist(id);
+  return failed || rec.phaseStates.segmenting === "error";
+}
+
+async function buildSource(
+  ctx: RunCtx,
+  src: BuildSourceRun,
+  opts: { poolIds: Record<"google" | "microsoft", string>; byName: Map<string, string>; workspaceCampaigns: CampaignSummary[]; roleSplit: boolean }
+): Promise<boolean> {
+  const { rec, m, apiKey, workspaceId, check, id } = ctx;
+  const who = rec.build!.sources.length > 1 ? `${src.campaignName}: ` : "";
+  src.state = "running";
+  await persist(id);
+
+  // --- read and plan ---------------------------------------------------------
+  const fetched = await fetchCampaignLeads(apiKey, workspaceId, src.campaignId, MAX_LEADS);
+  check();
+  if (fetched.hitPageLimit) pushError(rec, `${who}Stopped collecting at ${fetched.leads.length} leads — the paging budget ran out. Those collected are built; run again for the rest.`);
+  if (fetched.wrongStatus > 0) pushError(rec, `${who}${fetched.wrongStatus} lead(s) came back already contacted and were left out.`);
+  const resolution = await resolveLeadEsps(fetched.leads, { isAborted: () => m.aborted });
+  check();
+  if (resolution.unresolvedDomains.length > 0) {
+    pushError(rec, `${who}${resolution.unresolvedDomains.length} domain(s) could not be resolved (e.g. ${resolution.unresolvedDomains.slice(0, 5).join(", ")}); their leads count as Microsoft.`);
+  }
+  const plan = planBuild(
+    resolution.classified.map((c) => ({ lead: c.lead, esp: c.esp, role: roleOf(roleFieldOf(c.lead as Record<string, unknown>)) })),
+    { roleSplit: opts.roleSplit, base: baseName(src.campaignName) }
+  );
+  src.leads = plan.counts.leads;
+  src.owner = plan.counts.owner;
+  src.marketing = plan.counts.marketing;
+  src.google = resolution.counts.google;
+  src.microsoft = resolution.counts.microsoft + resolution.counts.other;
+  if (plan.counts.merged) src.merged = plan.counts.merged;
+  src.campaigns = plan.campaigns.map((c, i) => ({
+    key: c.key,
+    role: c.role,
+    pool: c.pool,
+    name: c.name,
+    // The original's own share stays in it: counted, never moved.
+    ...(i === 0 ? { original: true, campaignId: src.campaignId } : {}),
+    planned: c.leads.length,
+    moved: 0,
+    setup: "pending" as const,
+    state: "pending" as const,
+  }));
+  await persist(id);
+  if (plan.campaigns.length === 0) {
+    pushError(rec, `${who}No not-contacted leads, so nothing was built from it.`);
+    src.state = "skipped";
+    return true;
+  }
+
+  // --- names: none may belong to another campaign ------------------------------
+  const original = src.campaigns[0];
+  const holder = opts.workspaceCampaigns.find((c) => c.id !== src.campaignId && normalizeName(c.name) === normalizeName(original.name));
+  if (holder) {
+    original.state = "error";
+    original.error = `"${holder.name}" already exists`;
+    pushError(rec, `${who}Another campaign is already called "${holder.name}", which is the name the original would take. Rename or archive it, then run again. Nothing was built; no leads moved.`);
+    src.state = "error";
+    return false;
+  }
+
+  // --- the campaigns -------------------------------------------------------------
+  for (const c of src.campaigns.slice(1)) {
+    check();
+    c.state = "running";
+    await persist(id);
+    try {
+      const already = opts.byName.get(normalizeName(c.name));
+      if (already) {
+        c.campaignId = already;
+        c.reused = true;
+      } else {
+        c.campaignId = await duplicateCampaign({ apiKey, workspaceId, sourceCampaignId: src.campaignId, newName: c.name });
+        opts.byName.set(normalizeName(c.name), c.campaignId);
+      }
+    } catch (err) {
+      if (err instanceof AbortedError || m.aborted) throw err;
+      c.state = "error";
+      c.error = msg(err);
+      pushError(rec, `${who}Could not create "${c.name}": ${msg(err)}`);
+    }
+    await persist(id);
+  }
+  // The original last, once its copies have its old settings: renamed into the biggest campaign.
+  try {
+    check();
+    const current = opts.workspaceCampaigns.find((c) => c.id === src.campaignId);
+    if (normalizeName(current?.name ?? src.campaignName) !== normalizeName(original.name)) {
+      await renameCampaign({ apiKey, workspaceId, campaignId: src.campaignId, name: original.name });
+    }
+    if (isRunning(current?.status)) {
+      // A NOT EDITED campaign must not send its old copy.
+      await pauseCampaign({ apiKey, workspaceId, campaignId: src.campaignId });
+      src.paused = true;
+    }
+  } catch (err) {
+    if (err instanceof AbortedError || m.aborted) throw err;
+    original.state = "error";
+    original.error = msg(err);
+    pushError(rec, `${who}Could not rename the original to "${original.name}": ${msg(err)}`);
+  }
+  await persist(id);
+
+  // --- senders, ESP matching and pool tags ------------------------------------------
+  for (const c of src.campaigns) {
+    if (!c.campaignId || c.state === "error") continue;
+    check();
+    c.setup = "running";
+    await persist(id);
+    const pools = poolsOf(c.pool);
+    try {
+      await acquireSlot();
+      await plusvibePatch({
+        apiKey,
+        path: "/campaign/update/campaign",
+        body: { workspace_id: workspaceId, campaign_id: c.campaignId, email_accounts: pools.map((p) => opts.poolIds[p]), is_esp_match: "yes" },
+      });
+      for (const p of pools) await assignCampaignTag(apiKey, workspaceId, [c.campaignId], opts.poolIds[p]);
+      // A copy inherits the original's tags: a single-pool campaign loses the other pool's.
+      if (pools.length === 1) {
+        const other = pools[0] === "google" ? "microsoft" : "google";
+        await unassignCampaignTag(apiKey, workspaceId, [c.campaignId], opts.poolIds[other]);
+      }
+      c.setup = "done";
+    } catch (err) {
+      if (err instanceof AbortedError || m.aborted) throw err;
+      c.setup = "error";
+      c.error = msg(err);
+      pushError(rec, `${who}Could not set the inboxes, ESP matching or tags on "${c.name}": ${msg(err)}. Set them in Plusvibe.`);
+    }
+    await persist(id);
+  }
+
+  // --- the leads -------------------------------------------------------------------
+  // A campaign that could not be made is no destination: its leads stay in the original.
+  let problems = src.campaigns.some((c) => c.state === "error" || c.setup === "error");
+  const reasons: Record<string, number> = {};
+  for (const [i, c] of src.campaigns.entries()) {
+    if (c.original) {
+      if (c.state !== "error") c.state = "done";
+      continue;
+    }
+    if (!c.campaignId || c.state === "error") continue;
+    check();
+    c.state = "running";
+    const res = await moveInto(ctx, {
+      from: src.campaignId,
+      to: c.campaignId,
+      toName: c.name,
+      leads: plan.campaigns[i].leads as RawLead[],
+      onProgress: () => {},
+      onChunk: (moved, unmoved) => {
+        c.moved += moved;
+        if (unmoved > 0) c.unmoved = (c.unmoved ?? 0) + unmoved;
+      },
+    });
+    if (res.unmoved.length > 0) countReasons(res.unmoved, reasons);
+    if (res.unmoved.length > 0 || res.inBoth > 0) problems = true;
+    c.state = (c.unmoved ?? 0) > 0 ? "error" : "done";
+    await persist(id);
+  }
+  const stayed = src.campaigns.reduce((n, c) => n + (c.unmoved ?? 0), 0);
+  if (stayed > 0) pushError(rec, `${who}${stayed} lead${stayed === 1 ? "" : "s"} stayed in "${original.name}": ${describeReasons(reasons)}.`);
+  src.state = problems ? "error" : "done";
+  await persist(id);
+  return !problems;
 }
 
 // --- Fix Allocation: putting leads where they should have gone ----------------
@@ -1174,7 +1481,11 @@ async function launchAndConfirm(ctx: RunCtx, list: AllocActivation[]) {
 
 // --- Phase 1: sorting by segment ---------------------------------------------
 
-async function runSegmenting(ctx: RunCtx, rules: SegmentRule[]) {
+async function runSegmenting(
+  ctx: RunCtx,
+  rules: SegmentRule[],
+  originals: { campaignId: string; campaignName: string; arrivalsOnly?: boolean }[] = ctx.rec.sources
+) {
   const { rec, apiKey, workspaceId, check, id } = ctx;
   const seg = rec.segmenting;
   rec.phase = "segmenting";
@@ -1184,7 +1495,7 @@ async function runSegmenting(ctx: RunCtx, rules: SegmentRule[]) {
   // Every original's leads first, then the plan: a lead moved from A to B
   // must not be read again out of B and sent somewhere else.
   const snapshot: { campaignId: string; leads: RawLead[] }[] = [];
-  for (const src of rec.sources) {
+  for (const src of originals) {
     // A family only pointed at by a row gives nothing: its own leads stay put.
     if (src.arrivalsOnly) continue;
     check();
@@ -1828,6 +2139,11 @@ async function runJob(id: string) {
     // A fix run is its own thing: read, take the segment, move, and make sure
     // every campaign it touched is running. Nothing is built, so the three
     // phases below do not apply.
+    if (mode === "build") {
+      const failed = await runBuild(ctx, m.payload);
+      rec.status = failed ? "error" : "done";
+      return;
+    }
     if (mode === "fix") {
       await runFixAllocation(ctx, m.payload);
       // A campaign left inactive is the one thing this run was asked to rule
